@@ -1,0 +1,27 @@
+{
+  "name": "meme-lord-university",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Meme Lord University — a public campus for the bell-curve meme.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node scripts/e2e.mjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^2.5.0"
+  },
+  "main": "index.js",
+  "devDependencies": {},
+  "repository": {
+    "type": "git",
+    "url": "https://origin.cursor.com/git/shah-h-arnav-gmail-com/tmp-98b959a546535c8f.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
+}
