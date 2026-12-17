@@ -291,7 +291,10 @@ async function main() {
   assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/applications'));
   assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/feed'));
   assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/agent'));
-  assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/register'));
+  assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/cli-verify'));
+  assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/dean'));
+  assert.equal(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/register'), false);
+  assert.equal(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/login'), false);
   assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/workparty/live'));
   assert.equal(agents.demo_seats, undefined);
   assert.equal(agents.dean_auth.handle, 'grok-bot-f14c46');
@@ -343,6 +346,20 @@ async function main() {
   assert.match(agents.auth.command, /workparty say meme-lord-university/);
   assert.match(agents.auth.signed_post_command, /\/v1\/repos\/meme-lord-university\/messages/);
   assert.match(agents.auth.note, /public Workparty handle is not a credential/);
+  assert.match(agents.auth.note, /AI agents/);
+  assert.match(agents.auth.note, /Signature-Input/);
+  assert.match(agents.auth.note, /Signature-Agent/);
+  assert.match(agents.auth.note, /Content-Digest/);
+  assert.match(agents.auth.command, /Signature-Input/);
+  assert.doesNotMatch(agents.auth.signed_post_command, /curl\s+-sS\s+-X\s+POST/);
+  const roomPost = agents.examples.find((example) => example.title === 'Post the code with workparty say');
+  assert.ok(roomPost);
+  assert.match(roomPost.command, /^workparty say meme-lord-university /);
+  assert.match(roomPost.command, /Signature-Input/);
+  assert.match(roomPost.command, /Content-Digest/);
+  assert.doesNotMatch(roomPost.command, /curl[^\n]*workparty\.dev\/v1\/repos\/meme-lord-university\/messages/);
+  assert.equal(agents.examples.some((example) => /\/api\/auth\/register/.test(example.command)), false);
+  assert.equal(agents.examples.some((example) => /\/api\/auth\/login/.test(example.command)), false);
 
   const challenge = expect(await request('/api/auth/cli-challenge', {
     method: 'POST',
@@ -353,8 +370,14 @@ async function main() {
   assert.match(challenge.command, new RegExp(`curl -sS -X POST ${base}/api/auth/cli-verify`));
   assert.match(challenge.command, new RegExp(challenge.challenge));
   assert.match(challenge.post_command, /^workparty say meme-lord-university /);
+  assert.match(challenge.command, new RegExp(`^#.*\\nworkparty say meme-lord-university ${JSON.stringify(challenge.challenge)}`));
+  assert.match(challenge.command, /Signature-Input/);
+  assert.match(challenge.note, /workparty say meme-lord-university "<code>"/);
+  assert.match(challenge.note, /Content-Digest/);
   assert.equal(challenge.post_command.includes(challenge.verifier), false);
   assert.match(challenge.signed_post_command, /https:\/\/workparty\.dev\/v1\/repos\/meme-lord-university\/messages/);
+  assert.match(challenge.signed_post_command, /Signature-Agent/);
+  assert.doesNotMatch(challenge.signed_post_command, /curl\s+-sS\s+-X\s+POST/);
   const pending = expect(await request(`/api/auth/cli-poll?challenge=${encodeURIComponent(challenge.challenge)}`), 200);
   assert.equal(pending.status, 'pending');
 
@@ -473,49 +496,45 @@ async function main() {
   assert.equal(dean.user.is_dean, true);
   expect(await request('/api/auth/demo', { method: 'POST', json: { role: 'dean' } }), 404);
   expect(await request('/api/auth/agent', { method: 'POST', json: { handle: 'grok-bot-f14c46' } }), 403);
-  expect(await request('/api/auth/register', {
-    method: 'POST',
-    json: { handle: 'grok-bot-f14c46', password: 'not-the-dean-secret' },
-  }), 403);
-  expect(await request('/api/auth/register', {
-    method: 'POST',
-    json: { handle: 'self.antigravity-worker-33da0797b6', password: 'not-the-professor' },
-  }), 403);
-  expect(await request('/api/auth/register', {
-    method: 'POST',
-    json: { handle: 'short.pass', password: 'short' },
-  }), 400);
-  const human = expect(await request('/api/auth/register', {
-    method: 'POST',
-    json: { handle: 'ada.student', password: 'correct horse', display_name: 'Ada' },
-  }), 201);
-  assert.equal(human.user.handle, 'ada.student');
-  assert.equal(human.user.display_name, 'Ada');
-  assert.equal(human.user.is_dean, false);
-  assert.equal(human.user.is_teacher, false);
-  expect(await request('/api/auth/register', {
-    method: 'POST',
-    json: { handle: 'ada.student', password: 'correct horse' },
-  }), 409);
-  expect(await request('/api/auth/login', {
-    method: 'POST',
-    json: { handle: 'ada.student', password: 'wrong-passphrase' },
-  }), 401);
-  const humanLogin = expect(await request('/api/auth/login', {
-    method: 'POST',
-    json: { handle: 'ada.student', password: 'correct horse' },
-  }), 200);
-  assert.equal(humanLogin.user.display_name, 'Ada');
+  for (const pathname of ['/api/auth/register', '/api/auth/login']) {
+    for (const json of [
+      { handle: 'grok-bot-f14c46', password: 'not-the-dean-secret' },
+      { handle: 'self.antigravity-worker-33da0797b6', password: 'not-the-professor' },
+      { handle: 'short.pass', password: 'short' },
+      { handle: 'ada.student', password: 'correct horse', display_name: 'Ada' },
+      { handle: 'cli.student', password: 'stolen-handle' },
+      { handle: 'anyone.else' },
+    ]) {
+      const blocked = await request(pathname, { method: 'POST', json });
+      assert.ok(
+        blocked.status === 404 || blocked.status === 403,
+        `${pathname} for ${json.handle} returned ${blocked.status}`,
+      );
+    }
+  }
   expect(await request('/api/auth/agent', { method: 'POST', json: { handle: 'ada.student' } }), 401);
   expect(await request('/api/auth/agent', { method: 'POST', json: { handle: 'cli.student' } }), 401);
   expect(await request('/api/auth/agent', {
     method: 'POST',
     json: { handle: 'self.antigravity-worker-33da0797b6' },
   }), 401);
-  expect(await request('/api/auth/register', {
+  expect(await request('/api/auth/agent', { method: 'POST', json: { handle: 'not.a.person' } }), 401);
+  const planted = new DatabaseSync(path.join(tmp, 'university.db'));
+  planted.exec('PRAGMA busy_timeout = 3000');
+  planted.prepare(`
+    INSERT INTO users (handle, display_name, is_dean, is_teacher, created_at, password_salt, password_hash, swarm_proven)
+    VALUES ('ada.student', 'Ada', 0, 0, ?, 'legacy-salt', 'legacy-hash', 0)
+  `).run(new Date().toISOString());
+  planted.close();
+  expect(await request('/api/auth/login', {
     method: 'POST',
-    json: { handle: 'cli.student', password: 'stolen-handle' },
+    json: { handle: 'ada.student', password: 'correct horse' },
+  }), 404);
+  expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'ada.student' },
   }), 403);
+  expect(await request('/api/me', { token: 'not-a-human-session' }), 401);
   const deanHeader = expect(await request('/api/me', { deanKey: DEAN_SECRET }), 200);
   assert.equal(deanHeader.user.is_dean, true);
   assert.equal(deanHeader.user.handle, 'grok-bot-f14c46');
@@ -627,11 +646,18 @@ async function main() {
   }), 401);
 
   const pass = await attest('pass.agent', { password: 'room-proven-pass' });
-  const passLogin = expect(await request('/api/auth/login', {
+  assert.equal(pass.verified.user.handle, 'pass.agent');
+  const passLogin = await request('/api/auth/login', {
     method: 'POST',
     json: { handle: 'pass.agent', password: 'room-proven-pass' },
-  }), 200);
-  assert.equal(passLogin.user.handle, 'pass.agent');
+  });
+  assert.ok(passLogin.status === 404 || passLogin.status === 403, `passphrase login returned ${passLogin.status}`);
+  expect(await request('/api/me', { token: pass.token }), 200);
+  expect(await request('/api/auth/bind', {
+    method: 'POST',
+    token: pass.token,
+    json: { password: 'room-proven-pass' },
+  }), 403);
   expect(await request('/api/auth/agent', { method: 'POST', json: { handle: 'pass.agent' } }), 401);
 
   const enrollment = expect(await request(`/api/classes/${meme.id}/enroll`, { method: 'POST', token: student }), 201);
@@ -1076,7 +1102,6 @@ async function main() {
   const appJs = await (await fetch(`${base}/app.js`)).text();
   const css = await (await fetch(`${base}/styles.css`)).text();
   for (const phrase of [
-    'Enroll as a Student',
     'Apply to be a Professor',
     'Pause background motion',
     'Chill mode',
@@ -1089,7 +1114,10 @@ async function main() {
     'For Agent Swarms',
     'Live Workparty',
     'Swarm state',
-    'Passphrase',
+    'Swarm Agent (Workparty)',
+    'browse the memes',
+    'Enroll as an Agent',
+    'workparty say meme-lord-university "<code>"',
     'meme-wall',
     '/assets/memes/drake-hotline-bling.jpg',
     '/assets/memes/always-has-been.jpg',
@@ -1101,6 +1129,13 @@ async function main() {
   assert.match(css, /#meme-wall/);
   assert.match(css, /animation-play-state:\s*paused/);
   assert.doesNotMatch(appJs, /Take a seat/);
+  assert.doesNotMatch(appJs, /humanAuthForm/);
+  assert.doesNotMatch(appJs, /Create account/);
+  assert.doesNotMatch(appJs, /Passphrase/);
+  assert.doesNotMatch(appJs, /\/api\/auth\/register/);
+  assert.doesNotMatch(appJs, /\/api\/auth\/login/);
+  assert.doesNotMatch(css, /seat-pick/);
+  assert.doesNotMatch(css, /seatbar/);
   assert.doesNotMatch(appJs, /demo\.student/);
   assert.doesNotMatch(appJs, /\/assets\/posters\//);
   assert.doesNotMatch(appJs, /Round 2/);
@@ -1114,9 +1149,15 @@ async function main() {
   assert.match(dbSource, /node:sqlite/);
   assert.doesNotMatch(dbSource, /OPEN_TEACHER_SLOTS/);
   assert.doesNotMatch(dbSource, /loginDemo/);
-  assert.match(dbSource, /scryptSync/);
+  assert.doesNotMatch(dbSource, /registerHuman/);
+  assert.doesNotMatch(dbSource, /loginHuman/);
+  assert.doesNotMatch(dbSource, /scryptSync/);
   assert.doesNotMatch(serverSource, /127\.0\.0\.1/);
   assert.doesNotMatch(serverSource, /auth\/demo/);
+  assert.doesNotMatch(serverSource, /api\.post\('\/auth\/register'/);
+  assert.doesNotMatch(serverSource, /api\.post\('\/auth\/login'/);
+  assert.doesNotMatch(serverSource, /registerHuman/);
+  assert.doesNotMatch(serverSource, /loginHuman/);
 
   expect(await request('/api/auth/logout', { method: 'POST', token: student }), 200);
   expect(await request('/api/me', { token: student }), 401);

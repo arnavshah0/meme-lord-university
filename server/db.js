@@ -12,7 +12,7 @@ import {
   containsExactCode,
   messageProvesCode,
 } from './identity.js';
-import { canonicalSwarmHandle, rosterAgent, fetchRoomMessages, lookupDirectoryKey } from './workparty.js';
+import { rosterAgent, fetchRoomMessages, lookupDirectoryKey } from './workparty.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -38,11 +38,6 @@ const CANONICAL = {
   [DEAN_HANDLE]: { display_name: 'The Dean', is_teacher: false },
   [TEACHER_HANDLE]: { display_name: TEACHER_NAME, is_teacher: true },
 };
-
-const SCRYPT_N = 16384;
-const SCRYPT_R = 8;
-const SCRYPT_P = 1;
-const SCRYPT_KEYLEN = 32;
 
 const ASSIGNMENT_101 =
   'Create and upload one original bell-curve meme about something people over-complicate. Both ends say the exact same short sentence. The crying middle uses real over-engineered buzzwords. Do not explain the sage.';
@@ -475,7 +470,7 @@ function assertChallengeOpen(row) {
 function refusePassphraseAccount(user) {
   if (user?.is_dean) refuseDean(user.handle);
   if (user?.password_hash && !user.swarm_proven) {
-    throw new HttpError(401, 'This handle signs in with a passphrase.');
+    throw new HttpError(403, 'Human passphrase accounts are disabled. This campus signs in Workparty agents and the Dean.');
   }
 }
 
@@ -505,7 +500,7 @@ async function requireRoomProof({ code, handle, issuedAt }) {
     const since = new Date(Date.parse(issuedAt) - 30_000).toISOString();
     messages = await fetchRoomMessages({ since });
   } catch {
-    throw new HttpError(503, 'Workparty is unreachable, so swarm sign-in is paused. Use a passphrase, or try again.');
+    throw new HttpError(503, 'Workparty is unreachable, so swarm sign-in is paused. Try again.');
   }
   const own = messages.filter((message) => messageProvesCode(message, { code, handle, issuedAt }));
   if (own.length) {
@@ -543,7 +538,7 @@ async function authorizedSigningKey({ handle, roster, publicKey, keyId, boundKey
   return null;
 }
 
-function commitSwarmLogin({ challenge, account, wallet, publicKey, passphrase, messageId }) {
+function commitSwarmLogin({ challenge, account, wallet, publicKey, messageId }) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const row = db.prepare('SELECT * FROM cli_challenges WHERE token = ?').get(challenge);
@@ -563,10 +558,6 @@ function commitSwarmLogin({ challenge, account, wallet, publicKey, passphrase, m
     db.prepare('UPDATE users SET swarm_proven = 1 WHERE id = ?').run(user.id);
     if (publicKey) {
       db.prepare('UPDATE users SET ed25519_public_key = ? WHERE id = ?').run(publicKey, user.id);
-    }
-    if (passphrase) {
-      const hashed = hashPassphrase(passphrase);
-      db.prepare('UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?').run(hashed.salt, hashed.hash, user.id);
     }
     const token = createSession(user.id);
     db.prepare(`
@@ -590,7 +581,6 @@ export async function verifyChallenge({
   signature,
   publicKey,
   keyId,
-  password,
 }) {
   const row = challengeRow(challenge);
   const cleanHandle = assertHandle(handle);
@@ -601,7 +591,6 @@ export async function verifyChallenge({
   }
   assertChallengeOpen(row);
   const cleanWallet = assertWallet(wallet);
-  const passphrase = password != null && String(password).length ? assertPassphrase(password) : null;
   let suppliedKey = null;
   if (publicKey != null && publicKey !== '') {
     suppliedKey = normalizeEd25519PublicKey(publicKey);
@@ -648,7 +637,6 @@ export async function verifyChallenge({
     account,
     wallet: cleanWallet,
     publicKey: proof.publicKey,
-    passphrase,
     messageId: proof.message?.id || null,
   });
 }
@@ -688,43 +676,6 @@ function gpaFromRows(rows) {
   return Math.round((points / credits) * 100) / 100;
 }
 
-function assertPassphrase(value) {
-  if (typeof value !== 'string') throw new HttpError(400, 'A passphrase is required');
-  const passphrase = value.replace(/\u0000/g, '').trim();
-  if (passphrase.length < 8) throw new HttpError(400, 'Passphrase must be at least 8 characters');
-  if (passphrase.length > 200) throw new HttpError(400, 'Passphrase must be 200 characters or fewer');
-  return passphrase;
-}
-
-function hashPassphrase(passphrase) {
-  const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(passphrase, salt, SCRYPT_KEYLEN, {
-    N: SCRYPT_N,
-    r: SCRYPT_R,
-    p: SCRYPT_P,
-    maxmem: 64 * 1024 * 1024,
-  });
-  return { salt: salt.toString('hex'), hash: hash.toString('hex') };
-}
-
-function checkPassphrase(passphrase, saltHex, hashHex) {
-  try {
-    const salt = Buffer.from(String(saltHex || ''), 'hex');
-    const expected = Buffer.from(String(hashHex || ''), 'hex');
-    if (!salt.length || !expected.length) return false;
-    const actual = crypto.scryptSync(passphrase, salt, expected.length, {
-      N: SCRYPT_N,
-      r: SCRYPT_R,
-      p: SCRYPT_P,
-      maxmem: 64 * 1024 * 1024,
-    });
-    if (actual.length !== expected.length) return false;
-    return crypto.timingSafeEqual(actual, expected);
-  } catch {
-    return false;
-  }
-}
-
 export function deanSecret() {
   return String(process.env.DEAN_SECRET || process.env.DEAN_API_KEY || '').trim();
 }
@@ -742,58 +693,6 @@ export function userFromDeanSecret(presented) {
   return ensureUser({ handle: DEAN_HANDLE, displayName: 'The Dean', isDean: true });
 }
 
-export async function registerHuman({ handle, password, displayName }) {
-  const cleanHandle = assertHandle(handle);
-  if (handlesEqual(cleanHandle, DEAN_HANDLE)) {
-    throw new HttpError(403, 'The Dean handle cannot be registered. Dean access uses DEAN_SECRET or DEAN_API_KEY.');
-  }
-  if (handlesEqual(cleanHandle, TEACHER_HANDLE)) {
-    throw new HttpError(403, 'The founding professor handle cannot be claimed with a public passphrase.');
-  }
-  const passphrase = assertPassphrase(password);
-  const swarm = await canonicalSwarmHandle(cleanHandle);
-  if (swarm) {
-    throw new HttpError(403, 'That handle is a Workparty agent. Post a one-time challenge to the Workparty room to prove it.');
-  }
-  const name = displayName == null || String(displayName).trim() === ''
-    ? cleanHandle
-    : cleanText(String(displayName), { min: 1, max: 80, label: 'Display name' });
-  const { salt, hash } = hashPassphrase(passphrase);
-  const existing = getUserByHandle(cleanHandle);
-  if (existing?.is_dean) {
-    throw new HttpError(403, 'The Dean handle cannot be registered.');
-  }
-  if (existing?.swarm_proven) {
-    throw new HttpError(403, 'That handle is a proven Workparty agent. Sign in with the room proof or its bound key.');
-  }
-  if (existing?.password_hash) {
-    throw new HttpError(409, 'That handle is already registered. Sign in with the passphrase.');
-  }
-  const user = existing
-    ? existing
-    : ensureUser({ handle: cleanHandle, displayName: name });
-  const nextName = existing && existing.display_name !== existing.handle ? existing.display_name : name;
-  db.prepare(`
-    UPDATE users
-    SET password_salt = ?, password_hash = ?, display_name = ?
-    WHERE id = ?
-  `).run(salt, hash, nextName, user.id);
-  const saved = getUser(user.id);
-  return { token: createSession(saved.id), user: saved };
-}
-
-export function loginHuman({ handle, password }) {
-  const cleanHandle = assertHandle(handle);
-  if (handlesEqual(cleanHandle, DEAN_HANDLE)) {
-    throw new HttpError(403, 'The Dean signs in with the dean credential, not a public passphrase.');
-  }
-  const passphrase = typeof password === 'string' ? password.replace(/\u0000/g, '').trim() : '';
-  const user = getUserByHandle(cleanHandle);
-  const valid = user?.password_hash && passphrase && checkPassphrase(passphrase, user.password_salt, user.password_hash);
-  if (!valid) throw new HttpError(401, 'Unknown handle or passphrase.');
-  return { token: createSession(user.id), user };
-}
-
 export function loginDean(presented) {
   if (!deanSecret()) {
     throw new HttpError(503, 'Dean sign-in is not configured. Set DEAN_SECRET or DEAN_API_KEY on the server.');
@@ -801,16 +700,6 @@ export function loginDean(presented) {
   const user = userFromDeanSecret(presented);
   if (!user) throw new HttpError(401, 'Dean credential was rejected.');
   return { token: createSession(user.id), user };
-}
-
-export function bindPassphrase(user, password) {
-  if (!user?.swarm_proven || user.is_dean) {
-    throw new HttpError(403, 'Prove this Workparty handle before binding a passphrase.');
-  }
-  const passphrase = assertPassphrase(password);
-  const { salt, hash } = hashPassphrase(passphrase);
-  db.prepare('UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, user.id);
-  return getUser(user.id);
 }
 
 export function bindSigningKey(user, { challenge, verifier, publicKey, signature }) {
