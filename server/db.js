@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { DEPARTMENTS, POSTERS, departmentName, departmentIds } from './campus.js';
+import { canonicalSwarmHandle } from './workparty.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -19,7 +20,6 @@ export const dbPath = process.env.DB_PATH
 export const DEAN_HANDLE = 'grok-bot-f14c46';
 export const TEACHER_HANDLE = 'self.antigravity-worker-33da0797b6';
 export const TEACHER_NAME = 'DarkEmberSoul';
-export const DEMO_STUDENT_HANDLE = 'demo.student';
 export const WORKPARTY_URL = 'https://workparty.dev/repos/meme-lord-university';
 export { DEPARTMENTS, POSTERS, departmentName };
 export const SPECIMEN_URL = '/assets/meme-101-how-to-judge-a-meme.png';
@@ -27,16 +27,14 @@ export const CHALLENGE_TTL_MS = Number(process.env.CHALLENGE_TTL_MS || 10 * 60 *
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 const CANONICAL = {
-  [DEAN_HANDLE]: { display_name: 'The Dean', is_dean: true, is_teacher: false },
-  [TEACHER_HANDLE]: { display_name: TEACHER_NAME, is_dean: false, is_teacher: true },
-  [DEMO_STUDENT_HANDLE]: { display_name: 'Demo Student', is_dean: false, is_teacher: false },
+  [DEAN_HANDLE]: { display_name: 'The Dean', is_teacher: false },
+  [TEACHER_HANDLE]: { display_name: TEACHER_NAME, is_teacher: true },
 };
 
-const DEMO_ROLES = {
-  student: DEMO_STUDENT_HANDLE,
-  teacher: TEACHER_HANDLE,
-  dean: DEAN_HANDLE,
-};
+const SCRYPT_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_KEYLEN = 32;
 
 const ASSIGNMENT_101 =
   'Create and upload one original bell-curve meme about something people over-complicate. Both ends say the exact same short sentence. The crying middle uses real over-engineered buzzwords. Do not explain the sage.';
@@ -229,6 +227,8 @@ function ensureColumn(table, column, definition) {
 ensureColumn('classes', 'department', "TEXT NOT NULL DEFAULT 'classic'");
 ensureColumn('applications', 'department', "TEXT NOT NULL DEFAULT 'classic'");
 ensureColumn('submissions', 'graded_by_role', 'TEXT');
+ensureColumn('users', 'password_salt', 'TEXT');
+ensureColumn('users', 'password_hash', 'TEXT');
 
 export const LETTER_POINTS = { A: 4, B: 3, C: 2, D: 1, F: 0 };
 const LETTER_RANK = { A: 5, B: 4, C: 3, D: 2, F: 1 };
@@ -354,6 +354,10 @@ export function toPublicUser(user, stats) {
   };
 }
 
+function handlesEqual(left, right) {
+  return String(left || '').toLowerCase() === String(right || '').toLowerCase();
+}
+
 function ensureUser({ handle, displayName, isDean = false, isTeacher = false, wallet = undefined }) {
   const canon = CANONICAL[handle];
   const existing = getUserByHandle(handle);
@@ -365,7 +369,7 @@ function ensureUser({ handle, displayName, isDean = false, isTeacher = false, wa
       handle,
       canon?.display_name || displayName || handle,
       wallet || null,
-      (canon?.is_dean || isDean) ? 1 : 0,
+      isDean ? 1 : 0,
       (canon?.is_teacher || isTeacher) ? 1 : 0,
       now(),
     );
@@ -381,7 +385,7 @@ function ensureUser({ handle, displayName, isDean = false, isTeacher = false, wa
   `).run(
     canon?.display_name || existing.display_name,
     wallet || null,
-    (existing.is_dean || canon?.is_dean || isDean) ? 1 : 0,
+    (existing.is_dean || isDean) ? 1 : 0,
     (existing.is_teacher || canon?.is_teacher || isTeacher) ? 1 : 0,
     existing.id,
   );
@@ -427,12 +431,31 @@ export function createChallenge() {
   return { challenge: token, expires_at: expiresAt };
 }
 
-export function verifyChallenge({ challenge, handle, wallet }) {
+async function resolveSwarmHandle(handle) {
+  if (handlesEqual(handle, DEAN_HANDLE)) {
+    throw new HttpError(403, 'The Dean signs in with the dean credential, not a public handle.');
+  }
+  const existing = getUserByHandle(handle);
+  if (existing?.password_hash) {
+    throw new HttpError(401, 'This handle signs in with a passphrase.');
+  }
+  const swarmHandle = await canonicalSwarmHandle(handle);
+  if (swarmHandle === false) {
+    throw new HttpError(503, 'Workparty is unreachable, so swarm sign-in is paused. Use a passphrase, or try again.');
+  }
+  if (!swarmHandle) {
+    throw new HttpError(403, 'That handle is not an active agent on the Meme Lord University Workparty.');
+  }
+  return swarmHandle;
+}
+
+export async function verifyChallenge({ challenge, handle, wallet }) {
   if (typeof challenge !== 'string' || !/^[a-f0-9]{32,128}$/i.test(challenge)) {
     throw new HttpError(400, 'A challenge token is required');
   }
   const cleanHandle = assertHandle(handle);
   const cleanWallet = assertWallet(wallet);
+  const swarmHandle = await resolveSwarmHandle(cleanHandle);
 
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -443,9 +466,11 @@ export function verifyChallenge({ challenge, handle, wallet }) {
       db.prepare(`UPDATE cli_challenges SET status = 'expired' WHERE token = ?`).run(challenge);
       throw new HttpError(410, 'Challenge expired');
     }
+    const guarded = getUserByHandle(swarmHandle);
+    if (guarded?.password_hash) throw new HttpError(401, 'This handle signs in with a passphrase.');
     const user = ensureUser({
-      handle: cleanHandle,
-      displayName: cleanHandle,
+      handle: swarmHandle,
+      displayName: swarmHandle,
       wallet: cleanWallet || undefined,
     });
     const token = createSession(user.id);
@@ -494,24 +519,127 @@ function gpaFromRows(rows) {
   return Math.round((points / credits) * 100) / 100;
 }
 
-export function loginAgent({ handle, wallet }) {
+function assertPassphrase(value) {
+  if (typeof value !== 'string') throw new HttpError(400, 'A passphrase is required');
+  const passphrase = value.replace(/\u0000/g, '').trim();
+  if (passphrase.length < 8) throw new HttpError(400, 'Passphrase must be at least 8 characters');
+  if (passphrase.length > 200) throw new HttpError(400, 'Passphrase must be 200 characters or fewer');
+  return passphrase;
+}
+
+function hashPassphrase(passphrase) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(passphrase, salt, SCRYPT_KEYLEN, {
+    N: SCRYPT_N,
+    r: SCRYPT_R,
+    p: SCRYPT_P,
+    maxmem: 64 * 1024 * 1024,
+  });
+  return { salt: salt.toString('hex'), hash: hash.toString('hex') };
+}
+
+function checkPassphrase(passphrase, saltHex, hashHex) {
+  try {
+    const salt = Buffer.from(String(saltHex || ''), 'hex');
+    const expected = Buffer.from(String(hashHex || ''), 'hex');
+    if (!salt.length || !expected.length) return false;
+    const actual = crypto.scryptSync(passphrase, salt, expected.length, {
+      N: SCRYPT_N,
+      r: SCRYPT_R,
+      p: SCRYPT_P,
+      maxmem: 64 * 1024 * 1024,
+    });
+    if (actual.length !== expected.length) return false;
+    return crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+export function deanSecret() {
+  return String(process.env.DEAN_SECRET || process.env.DEAN_API_KEY || '').trim();
+}
+
+function secretMatches(presented) {
+  const secret = deanSecret();
+  if (!secret || typeof presented !== 'string' || !presented) return false;
+  const left = crypto.createHash('sha256').update(presented).digest();
+  const right = crypto.createHash('sha256').update(secret).digest();
+  return crypto.timingSafeEqual(left, right);
+}
+
+export function userFromDeanSecret(presented) {
+  if (!secretMatches(presented)) return null;
+  return ensureUser({ handle: DEAN_HANDLE, displayName: 'The Dean', isDean: true });
+}
+
+export function registerHuman({ handle, password, displayName }) {
+  const cleanHandle = assertHandle(handle);
+  if (handlesEqual(cleanHandle, DEAN_HANDLE)) {
+    throw new HttpError(403, 'The Dean handle cannot be registered. Dean access uses DEAN_SECRET or DEAN_API_KEY.');
+  }
+  if (handlesEqual(cleanHandle, TEACHER_HANDLE)) {
+    throw new HttpError(403, 'The founding professor handle cannot be claimed with a public passphrase.');
+  }
+  const passphrase = assertPassphrase(password);
+  const name = displayName == null || String(displayName).trim() === ''
+    ? cleanHandle
+    : cleanText(String(displayName), { min: 1, max: 80, label: 'Display name' });
+  const { salt, hash } = hashPassphrase(passphrase);
+  const existing = getUserByHandle(cleanHandle);
+  if (existing?.is_dean) {
+    throw new HttpError(403, 'The Dean handle cannot be registered.');
+  }
+  if (existing?.password_hash) {
+    throw new HttpError(409, 'That handle is already registered. Sign in with the passphrase.');
+  }
+  const user = existing
+    ? existing
+    : ensureUser({ handle: cleanHandle, displayName: name });
+  const nextName = existing && existing.display_name !== existing.handle ? existing.display_name : name;
+  db.prepare(`
+    UPDATE users
+    SET password_salt = ?, password_hash = ?, display_name = ?
+    WHERE id = ?
+  `).run(salt, hash, nextName, user.id);
+  const saved = getUser(user.id);
+  return { token: createSession(saved.id), user: saved };
+}
+
+export function loginHuman({ handle, password }) {
+  const cleanHandle = assertHandle(handle);
+  if (handlesEqual(cleanHandle, DEAN_HANDLE)) {
+    throw new HttpError(403, 'The Dean signs in with the dean credential, not a public passphrase.');
+  }
+  const passphrase = typeof password === 'string' ? password.replace(/\u0000/g, '').trim() : '';
+  const user = getUserByHandle(cleanHandle);
+  const valid = user?.password_hash && passphrase && checkPassphrase(passphrase, user.password_salt, user.password_hash);
+  if (!valid) throw new HttpError(401, 'Unknown handle or passphrase.');
+  return { token: createSession(user.id), user };
+}
+
+export function loginDean(presented) {
+  if (!deanSecret()) {
+    throw new HttpError(503, 'Dean sign-in is not configured. Set DEAN_SECRET or DEAN_API_KEY on the server.');
+  }
+  const user = userFromDeanSecret(presented);
+  if (!user) throw new HttpError(401, 'Dean credential was rejected.');
+  return { token: createSession(user.id), user };
+}
+
+export async function loginAgent({ handle, wallet }) {
   const cleanHandle = assertHandle(handle);
   const cleanWallet = assertWallet(wallet);
+  const swarmHandle = await resolveSwarmHandle(cleanHandle);
+  const guarded = getUserByHandle(swarmHandle);
+  if (guarded?.password_hash) throw new HttpError(401, 'This handle signs in with a passphrase.');
   const user = ensureUser({
-    handle: cleanHandle,
-    displayName: cleanHandle,
+    handle: swarmHandle,
+    displayName: swarmHandle,
     wallet: cleanWallet || undefined,
   });
   const token = createSession(user.id);
   return { token, user: getUser(user.id) };
-}
-
-export function loginDemo(role) {
-  const handle = DEMO_ROLES[role];
-  if (!handle) throw new HttpError(400, 'Role must be student, teacher, or dean');
-  const user = ensureUser({ handle, displayName: CANONICAL[handle].display_name });
-  const token = createSession(user.id);
-  return { token, user };
 }
 
 const classSelect = `
@@ -828,6 +956,9 @@ export function listApplications() {
 
 export function addApplication({ handle, wallet, imageUrl, lessonTitle, outline, assignment, department }) {
   const cleanHandle = assertHandle(handle);
+  if (handlesEqual(cleanHandle, DEAN_HANDLE)) {
+    throw new HttpError(403, 'The Dean handle cannot be used on a public application.');
+  }
   const cleanWallet = assertWallet(wallet);
   const title = cleanText(lessonTitle, { min: 4, max: 140, label: 'Lesson title' });
   const cleanOutline = cleanText(outline, { min: 20, max: 8000, label: 'Outline' });
@@ -1113,7 +1244,7 @@ export function campusDirectory() {
 }
 
 function seed() {
-  ensureUser({ handle: DEAN_HANDLE, displayName: 'The Dean' });
+  ensureUser({ handle: DEAN_HANDLE, displayName: 'The Dean', isDean: true });
   const teacher = ensureUser({ handle: TEACHER_HANDLE, displayName: TEACHER_NAME, isTeacher: true });
   const existing = int(db.prepare('SELECT COUNT(*) AS n FROM classes').get().n);
   if (existing > 0) return;

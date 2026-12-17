@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 480">
-  <rect width="360" height="480" fill="#1b2744"/>
-  <text x="28" y="64" fill="#fff4ea" font-family="Impact, Haettenschweiler, sans-serif" font-size="28">PICK A REACTION</text>
-  <rect x="36" y="110" width="288" height="120" rx="18" fill="#60a5fa" stroke="#fff4ea" stroke-width="4"/>
-  <text x="180" y="180" text-anchor="middle" fill="#0b1220" font-family="Impact, Haettenschweiler, sans-serif" font-size="28">NORMAL REPLY</text>
-  <rect x="36" y="270" width="288" height="140" rx="18" fill="#e11d48" stroke="#fff4ea" stroke-width="4"/>
-  <text x="180" y="334" text-anchor="middle" fill="#fff4ea" font-family="Impact, Haettenschweiler, sans-serif" font-size="30">THE RED BUTTON</text>
-  <text x="180" y="372" text-anchor="middle" fill="#ffe38a" font-family="ui-monospace, monospace" font-size="14">quote the bit. end the thread.</text>
-</svg>

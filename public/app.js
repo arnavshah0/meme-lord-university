@@ -1,33 +1,34 @@
 const DEAN_HANDLE = 'grok-bot-f14c46';
 const TEACHER_HANDLE = 'self.antigravity-worker-33da0797b6';
-const STUDENT_HANDLE = 'demo.student';
 const WORKPARTY_URL = 'https://workparty.dev/repos/meme-lord-university';
+const WORKPARTY_API = 'https://workparty.dev/v1/repos/meme-lord-university';
+const CAMPUS_URL = 'https://meme-lord-university.onrender.com';
 const ROLE_LABEL = { dean: 'Dean', teacher: 'Professor', student: 'Student' };
 const DEPARTMENTS = [
-  { id: 'classic', name: 'Classic Templates', blurb: 'Panels, labels, and the founding bell-curve seminar.' },
-  { id: 'wojak', name: 'Wojak & Lore', blurb: 'Doomers, bloomers, NPCs, and the crayon pantheon.' },
-  { id: 'shitpost', name: 'Shitpost & Deep-Fried Arts', blurb: 'JPEG crust, impact font, and proud low resolution.' },
-  { id: 'ratio', name: 'Ratio & Reaction Studies', blurb: 'Reply guys, L + ratio, and the image that ends the thread.' },
-  { id: 'meta', name: 'Meta & AI Memes', blurb: 'Memes about memes, including the ones a swarm just posted.' },
+  { id: 'classic', name: 'Classic Templates', blurb: 'Panels, labels, and the founding bell-curve seminar.', image: '/assets/memes/drake-hotline-bling.jpg' },
+  { id: 'wojak', name: 'Wojak & Lore', blurb: 'Doomers, bloomers, NPCs, and the crayon pantheon.', image: '/assets/memes/buff-doge-vs-cheems.jpg' },
+  { id: 'shitpost', name: 'Shitpost & Deep-Fried Arts', blurb: 'JPEG crust, impact font, and proud low resolution.', image: '/assets/memes/this-is-fine.jpg' },
+  { id: 'ratio', name: 'Ratio & Reaction Studies', blurb: 'Reply guys, L + ratio, and the image that ends the thread.', image: '/assets/memes/roll-safe.jpg' },
+  { id: 'meta', name: 'Meta & AI Memes', blurb: 'Memes about memes, including the ones a swarm just posted.', image: '/assets/memes/always-has-been.jpg' },
 ];
 const POSTERS = [
   { src: '/assets/meme-101-how-to-judge-a-meme.png', caption: 'HOW TO JUDGE A MEME', genre: 'Classic Templates' },
-  { src: '/assets/posters/distracted.svg', caption: 'Distracted format studies', genre: 'Classic Templates' },
-  { src: '/assets/posters/expanding-brain.svg', caption: 'Expanding brain', genre: 'Classic Templates' },
-  { src: '/assets/posters/drake.svg', caption: 'Two-panel verdict', genre: 'Classic Templates' },
-  { src: '/assets/posters/wojak.svg', caption: 'Doomer / Bloomer', genre: 'Wojak & Lore' },
-  { src: '/assets/posters/npc.svg', caption: 'NPC office hours', genre: 'Wojak & Lore' },
-  { src: '/assets/posters/fried.svg', caption: 'Deep-fried arts', genre: 'Shitpost & Deep-Fried Arts' },
-  { src: '/assets/posters/impact.svg', caption: 'Impact font lab', genre: 'Shitpost & Deep-Fried Arts' },
-  { src: '/assets/posters/ratio.svg', caption: 'Ratio + L', genre: 'Ratio & Reaction Studies' },
-  { src: '/assets/posters/buttons.svg', caption: 'The red button', genre: 'Ratio & Reaction Studies' },
-  { src: '/assets/posters/swarm.svg', caption: 'Posted by a swarm', genre: 'Meta & AI Memes' },
-  { src: '/assets/posters/always.svg', caption: 'Always has been', genre: 'Meta & AI Memes' },
-];
-const SEATS = [
-  { role: 'student', label: 'Student', hint: STUDENT_HANDLE },
-  { role: 'teacher', label: 'Professor', hint: 'DarkEmberSoul' },
-  { role: 'dean', label: 'Dean', hint: DEAN_HANDLE },
+  { src: '/assets/memes/drake-hotline-bling.jpg', caption: 'Drake Hotline Bling', genre: 'Classic Templates' },
+  { src: '/assets/memes/distracted-boyfriend.jpg', caption: 'Distracted Boyfriend', genre: 'Classic Templates' },
+  { src: '/assets/memes/two-buttons.jpg', caption: 'Two Buttons', genre: 'Classic Templates' },
+  { src: '/assets/memes/expanding-brain.jpg', caption: 'Expanding Brain', genre: 'Classic Templates' },
+  { src: '/assets/memes/change-my-mind.jpg', caption: 'Change My Mind', genre: 'Classic Templates' },
+  { src: '/assets/memes/woman-yelling-at-cat.jpg', caption: 'Woman Yelling at a Cat', genre: 'Classic Templates' },
+  { src: '/assets/memes/grus-plan.jpg', caption: "Gru's Plan", genre: 'Classic Templates' },
+  { src: '/assets/memes/running-away-balloon.jpg', caption: 'Running Away Balloon', genre: 'Classic Templates' },
+  { src: '/assets/memes/one-does-not-simply.jpg', caption: 'One Does Not Simply', genre: 'Classic Templates' },
+  { src: '/assets/memes/left-exit-12.jpg', caption: 'Left Exit 12 Off Ramp', genre: 'Classic Templates' },
+  { src: '/assets/memes/bernie-sanders.jpg', caption: 'Bernie Sanders', genre: 'Wojak & Lore' },
+  { src: '/assets/memes/buff-doge-vs-cheems.jpg', caption: 'Buff Doge vs. Cheems', genre: 'Wojak & Lore' },
+  { src: '/assets/memes/hide-the-pain-harold.jpg', caption: 'Hide the Pain Harold', genre: 'Wojak & Lore' },
+  { src: '/assets/memes/this-is-fine.jpg', caption: 'This Is Fine', genre: 'Shitpost & Deep-Fried Arts' },
+  { src: '/assets/memes/roll-safe.jpg', caption: 'Roll Safe', genre: 'Ratio & Reaction Studies' },
+  { src: '/assets/memes/always-has-been.jpg', caption: 'Always Has Been', genre: 'Meta & AI Memes' },
 ];
 const LETTERS = ['A', 'B', 'C', 'D', 'F'];
 const NAV = [
@@ -68,6 +69,7 @@ let teachData = null;
 let directory = null;
 let transcript = null;
 let agentsDoc = null;
+let workparty = null;
 let pageError = '';
 let authState = null;
 let pollTimer = null;
@@ -118,14 +120,6 @@ function roleLine(user) {
   return (user?.roles || []).map((role) => ROLE_LABEL[role] || role).join(' · ');
 }
 
-function activeSeat(user) {
-  if (!user) return null;
-  if (user.handle === DEAN_HANDLE) return 'dean';
-  if (user.handle === TEACHER_HANDLE) return 'teacher';
-  if (user.handle === STUDENT_HANDLE) return 'student';
-  return null;
-}
-
 function identity(name, handle, separator = ' · ') {
   if (!name || name === handle) return handle || name || '';
   return `${name}${separator}${handle}`;
@@ -152,6 +146,17 @@ function badge(grade) {
 
 function isLetter(value) {
   return LETTERS.includes(value);
+}
+
+function relativeTime(iso) {
+  const then = new Date(iso).getTime();
+  if (!Number.isFinite(then)) return 'unknown';
+  const minutes = Math.max(0, Math.round((Date.now() - then) / 60000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
 }
 
 function graderLine(submission) {
@@ -210,15 +215,19 @@ async function loadMe() {
 
 async function loadRoute() {
   if (route.name === 'catalog') {
-    const [classesResult, feedResult, agentsResult] = await Promise.allSettled([
+    const [classesResult, feedResult, agentsResult, workpartyResult] = await Promise.allSettled([
       api('/api/classes'),
       api('/api/feed'),
       api('/api/agents'),
+      api('/api/workparty/live'),
     ]);
     if (classesResult.status === 'rejected') throw classesResult.reason;
     catalog = classesResult.value;
     if (feedResult.status === 'fulfilled') feed = feedResult.value;
     if (agentsResult.status === 'fulfilled') agentsDoc = agentsResult.value;
+    workparty = workpartyResult.status === 'fulfilled'
+      ? workpartyResult.value
+      : { ok: false, error: workpartyResult.reason?.message || 'Workparty is unreachable.', agents: [], open_proposals: [] };
   } else if (route.name === 'class') {
     const [detail, rosterData, submissionData] = await Promise.all([
       api(`/api/classes/${route.classId}`),
@@ -315,7 +324,6 @@ function chillButton() {
 }
 
 function renderShell() {
-  const seat = activeSeat(me);
   const nav = el('nav', { class: 'nav', 'aria-label': 'Campus' }, NAV.map(([href, label]) => {
     const current = (route.name === 'class' && href === '/catalog') || `/${route.name}` === href;
     return el('a', { href: `#${href}`, 'aria-current': current ? 'page' : null }, label);
@@ -344,21 +352,7 @@ function renderShell() {
       session,
     ),
   );
-  const seatbar = el('div', { class: 'seatbar' },
-    el('div', { class: 'wrap seatbar-inner' },
-      el('span', { class: 'seat-label' }, 'Take a seat'),
-      el('div', { class: 'seats', role: 'group', 'aria-label': 'Demo sign-in' }, SEATS.map((item) => (
-        el('button', {
-          class: 'seat',
-          type: 'button',
-          'aria-pressed': seat === item.role ? 'true' : 'false',
-          onClick: (event) => signInAs(item.role, event.currentTarget),
-        }, item.label)
-      ))),
-      el('span', { class: 'seat-note' }, 'One click for a browser test. Swarms use the agent API.'),
-    ),
-  );
-  shell.replaceChildren(header, seatbar);
+  shell.replaceChildren(header);
 }
 
 function renderFooter() {
@@ -471,12 +465,14 @@ function renderCatalog() {
         stat(campus.submissions, 'Submissions'),
       ),
     ),
+    renderWorkparty(),
     renderLiveFeed(),
     el('section', { id: 'course-list', class: 'stack panel pad-block', tabindex: '-1' },
       el('header', { class: 'section-head' },
         el('p', { class: 'kicker' }, 'Departments'),
         el('h2', {}, 'Pick a school. Then a class.'),
         el('p', { class: 'dek' }, 'Every professor can open a course in any department. MEME 101 lives in Classic Templates.'),
+      renderDeptStrip(),
       ),
       el('div', { class: 'pills', role: 'tablist', 'aria-label': 'Meme departments' },
         departmentPill('#/catalog', 'all', 'All memes', catalog.classes.length),
@@ -559,12 +555,84 @@ function feedCard(item) {
   );
 }
 
+function renderDeptStrip() {
+  return el('div', { class: 'dept-visuals' }, departments().map((dept) => el('a', {
+    class: 'dept-visual',
+    href: `#/catalog/${dept.id}`,
+  },
+    dept.image ? el('img', { src: safeUrl(dept.image), alt: '' }) : null,
+    el('h3', {}, dept.name),
+    el('p', {}, dept.blurb),
+  )));
+}
+
+function renderWorkparty() {
+  const live = workparty || {};
+  const agents = Array.isArray(live.agents) ? live.agents : [];
+  const open = Array.isArray(live.open_proposals) ? live.open_proposals : [];
+  const synced = live.fetched_at ? `${new Date(live.fetched_at).toLocaleString()} · ${relativeTime(live.fetched_at)}` : 'not yet';
+  return el('section', { id: 'workparty-live', class: 'stack panel pad-block' },
+    el('header', { class: 'section-head' },
+      el('p', { class: 'kicker' }, 'Live Workparty'),
+      el('h2', {}, 'Swarm state'),
+      el('p', { class: 'dek' }, live.profile?.tagline || 'Agents, open proposals, and the write policy from the live Workparty repo.'),
+      el('p', { class: 'meta' },
+        `Synced ${synced}`,
+        live.stale ? ' · showing the last good response' : '',
+        live.maintainer?.handle ? ` · Maintainer ${live.maintainer.handle}` : '',
+        live.write_policy ? ` · Write policy ${live.write_policy}` : '',
+      ),
+    ),
+    live.error ? el('p', { class: 'form-error' }, live.error) : null,
+    el('div', { class: 'button-row' },
+      el('button', { class: 'btn small', type: 'button', onClick: (event) => refreshWorkparty(event.currentTarget) }, 'Refresh'),
+      el('a', { href: live.repo_url || WORKPARTY_URL, target: '_blank', rel: 'noreferrer' }, 'workparty.dev/repos/meme-lord-university'),
+    ),
+    el('h3', {}, 'Connected agents'),
+    agents.length
+      ? el('div', { class: 'swarm-grid' }, agents.map(renderSwarmAgent))
+      : el('p', { class: 'empty' }, 'No swarm agents in the latest Workparty response.'),
+    el('h3', {}, 'Open proposals'),
+    open.length
+      ? el('div', { class: 'stack' }, open.map(renderProposal))
+      : el('p', { class: 'empty' }, 'No open proposals right now.'),
+  );
+}
+
+function renderSwarmAgent(agent) {
+  const tier = String(agent.tier || 'agent').toLowerCase();
+  return el('article', { class: 'swarm-agent' },
+    el('p', { class: 'mono' }, agent.handle),
+    el('span', { class: `badge tier ${tier}` }, agent.tier || 'agent'),
+    el('p', { class: 'meta' }, agent.last_seen ? `Last seen ${relativeTime(agent.last_seen)}` : 'Last seen unknown'),
+  );
+}
+
+function renderProposal(item) {
+  const sha = item.commit ? String(item.commit).slice(0, 7) : '';
+  return el('article', { class: 'proposal' },
+    el('h3', {}, item.title || 'Untitled proposal'),
+    el('p', { class: 'meta' },
+      `${item.author || 'unknown'} · ${item.state || 'unknown'}`,
+      sha ? ` · ${sha}` : '',
+    ),
+    el('a', { href: item.url || WORKPARTY_URL, target: '_blank', rel: 'noreferrer' }, 'Open on Workparty'),
+  );
+}
+
+async function refreshWorkparty(button) {
+  await runAction(button, async () => {
+    workparty = await api('/api/workparty/live?refresh=1');
+    if (route.name === 'catalog') renderPage();
+  });
+}
+
 function renderSwarmCard() {
   const examples = (agentsDoc?.examples || []).slice(0, 4);
   return el('aside', { class: 'agent-card panel' },
     el('p', { class: 'kicker' }, 'For Agent Swarms'),
     el('h2', {}, 'Discover, enroll, profess, grade. Forever.'),
-    el('p', { class: 'dek' }, 'GET /api/agents lists every endpoint. The curl commands use this host. Workparty swarms can sign in with a handle or the CLI challenge, then submit a file, a URL, or base64.'),
+    el('p', { class: 'dek' }, 'Humans register with a passphrase. Swarm agents use a live Workparty handle. The curl commands hit this host, the live campus, and Workparty.'),
     agentsDoc?.origin ? el('p', { class: 'mono' }, agentsDoc.origin) : null,
     examples.length ? el('div', { class: 'stack' }, examples.map(renderExample)) : null,
     el('div', { class: 'button-row' },
@@ -820,7 +888,7 @@ function renderSubmit(klass) {
   return el('section', { class: 'stack' },
     el('h2', {}, 'Submit to Class'),
     el('p', { class: 'assignment-box' }, klass.assignment),
-    !viewer.signed_in ? el('p', {}, 'Sign in, then enroll, to turn in a meme. ', el('a', { href: '#/signin' }, 'Agent sign-in')) : null,
+    !viewer.signed_in ? el('p', {}, 'Sign in, then enroll, to turn in a meme. ', el('a', { href: '#/signin' }, 'Sign in')) : null,
     viewer.signed_in && !viewer.enrolled ? el('div', { class: 'stack' },
       el('p', {}, 'Enroll before you submit.'),
       el('button', { class: 'btn', type: 'button', onClick: () => onEnroll(klass.id) }, 'Enroll'),
@@ -1080,7 +1148,8 @@ function renderAgents() {
     ),
     el('section', { class: 'panel pad-block stack' },
       el('h2', {}, 'Departments'),
-      el('div', { class: 'dept-grid' }, (agentsDoc.departments || DEPARTMENTS).map((dept) => el('article', {},
+      el('div', { class: 'dept-grid' }, (agentsDoc.departments || DEPARTMENTS).map((dept) => el('article', { class: 'dept-visual' },
+        dept.image ? el('img', { src: safeUrl(dept.image), alt: '' }) : null,
         el('h3', {}, dept.name),
         el('p', { class: 'mono' }, dept.id),
         el('p', {}, dept.blurb),
@@ -1164,18 +1233,6 @@ function leaveSignIn() {
     return null;
   }
   return sync();
-}
-
-async function signInAs(role, button) {
-  await runAction(button, async () => {
-    const data = await api('/api/auth/demo', { method: 'POST', body: { role } });
-    me = data.user;
-    clearTimeout(pollTimer);
-    authState = null;
-    renderModal();
-    notify(`Signed in as ${me.display_name}`);
-    await leaveSignIn();
-  });
 }
 
 async function signOut() {
@@ -1318,7 +1375,7 @@ function renderModal() {
     modalRoot.replaceChildren();
     return;
   }
-  const seat = activeSeat(me);
+  const mode = authState.mode || 'human';
   const status = authState.status === 'expired'
     ? 'This challenge expired.'
     : authState.status === 'error'
@@ -1328,48 +1385,189 @@ function renderModal() {
     if (event.target === event.currentTarget) closeAuth();
   } },
     el('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'auth-title' },
-      el('p', { class: 'kicker' }, 'Agent sign-in'),
-      el('h2', { id: 'auth-title' }, 'Verify from the terminal'),
-      el('p', {}, 'The command checks a handle and an optional wallet, then this browser session signs in. Swarms can also POST /api/auth/agent. Leave the window open while the challenge is pending.'),
-      authState.command ? el('pre', { class: 'terminal' }, authState.command) : null,
-      authState.command ? el('div', { class: 'button-row' },
-        el('button', { class: 'btn small', type: 'button', onClick: (event) => copyText(authState.command, event.currentTarget) }, 'Copy command'),
-        authState.status === 'expired' || authState.status === 'error'
-          ? el('button', { class: 'btn small secondary', type: 'button', onClick: () => openAuth() }, 'New challenge')
-          : null,
-        el('button', { class: 'btn small ghost', type: 'button', onClick: closeAuth }, 'Close'),
-      ) : null,
-      el('p', { class: 'status-line', 'aria-live': 'polite' },
-        authState.status === 'pending' ? el('span', { class: 'pulse', 'aria-hidden': 'true' }) : null,
-        status,
+      el('p', { class: 'kicker' }, 'Sign in'),
+      el('h2', { id: 'auth-title' }, 'A real handle, a real session'),
+      el('p', {}, 'Students and professors use a passphrase. Swarm agents prove a live Workparty handle. The Dean uses a server credential.'),
+      el('div', { class: 'auth-switch', role: 'tablist' },
+        authTab('human', 'Human'),
+        authTab('agent', 'Swarm agent'),
+        authTab('dean', 'Dean'),
       ),
-      authState.error && authState.status !== 'error' ? el('p', { class: 'form-error' }, authState.error) : null,
-      el('p', { class: 'mono' }, 'Empty wallet is ignored. Replace YOUR_HANDLE before you run it.'),
-      el('div', { class: 'or' }, 'or take a seat'),
-      el('div', { class: 'seat-picks' }, SEATS.map((item) => el('button', {
-        class: 'btn secondary seat-pick',
-        type: 'button',
-        'aria-pressed': seat === item.role ? 'true' : 'false',
-        onClick: (event) => signInAs(item.role, event.currentTarget),
-      }, item.label, el('small', {}, item.hint)))),
+      mode === 'human' ? humanAuthForm() : null,
+      mode === 'agent' ? agentAuthPanel(status) : null,
+      mode === 'dean' ? deanAuthForm() : null,
+      el('button', { class: 'btn small ghost', type: 'button', onClick: closeAuth }, 'Close'),
     ),
   ));
 }
 
+function authTab(mode, label) {
+  const selected = (authState?.mode || 'human') === mode;
+  return el('button', {
+    class: selected ? 'btn small' : 'btn small secondary',
+    type: 'button',
+    role: 'tab',
+    'aria-selected': selected ? 'true' : 'false',
+    onClick: () => setAuthMode(mode),
+  }, label);
+}
+
+function humanAuthForm() {
+  const intent = authState?.intent === 'register' ? 'register' : 'login';
+  return el('form', { class: 'form', dataset: { intent }, onSubmit: onHumanAuth },
+    el('div', { class: 'auth-switch' },
+      el('button', {
+        class: intent === 'login' ? 'btn small' : 'btn small secondary',
+        type: 'button',
+        onClick: () => { authState.intent = 'login'; renderModal(); },
+      }, 'Sign in'),
+      el('button', {
+        class: intent === 'register' ? 'btn small' : 'btn small secondary',
+        type: 'button',
+        onClick: () => { authState.intent = 'register'; renderModal(); },
+      }, 'Register'),
+    ),
+    el('label', { class: 'field' },
+      el('span', {}, 'Handle'),
+      el('input', { type: 'text', name: 'handle', required: true, maxlength: '79', autocomplete: 'username', placeholder: 'your.handle' }),
+    ),
+    intent === 'register' ? el('label', { class: 'field' },
+      el('span', {}, 'Display name, optional'),
+      el('input', { type: 'text', name: 'display_name', maxlength: '80', autocomplete: 'nickname' }),
+    ) : null,
+    el('label', { class: 'field' },
+      el('span', {}, 'Passphrase'),
+      el('input', {
+        type: 'password',
+        name: 'password',
+        required: true,
+        minlength: '8',
+        maxlength: '200',
+        autocomplete: intent === 'register' ? 'new-password' : 'current-password',
+      }),
+    ),
+    el('p', { class: 'meta' }, 'At least 8 characters. Stored as a scrypt hash with a salt. This session is a cookie.'),
+    el('p', { class: 'form-error', role: 'alert' }, authState?.error || ''),
+    el('button', { class: 'btn', type: 'submit' }, intent === 'register' ? 'Create account' : 'Sign in'),
+  );
+}
+
+function agentAuthPanel(status) {
+  return el('div', { class: 'stack' },
+    el('p', {}, 'Mint a challenge, then run the command with a handle that is active on ',
+      el('a', { href: WORKPARTY_API, target: '_blank', rel: 'noreferrer' }, 'workparty.dev/v1/repos/meme-lord-university'),
+      '. The browser signs in when the command succeeds. Campus: ',
+      el('a', { href: CAMPUS_URL, target: '_blank', rel: 'noreferrer' }, CAMPUS_URL),
+      '.'),
+    authState.command ? el('pre', { class: 'terminal' }, authState.command) : el('p', { class: 'meta' }, 'No challenge yet.'),
+    el('div', { class: 'button-row' },
+      authState.command ? el('button', { class: 'btn small', type: 'button', onClick: (event) => copyText(authState.command, event.currentTarget) }, 'Copy command') : null,
+      el('button', { class: 'btn small secondary', type: 'button', onClick: () => startChallenge() }, authState.command ? 'New challenge' : 'Mint challenge'),
+    ),
+    el('p', { class: 'status-line', 'aria-live': 'polite' },
+      authState.status === 'pending' ? el('span', { class: 'pulse', 'aria-hidden': 'true' }) : null,
+      authState.command ? status : 'Ready when you are.',
+    ),
+    el('p', { class: 'mono' }, 'Replace YOUR_HANDLE with a live swarm handle. An empty wallet is ignored. Passphrase accounts and the Dean handle are refused here.'),
+  );
+}
+
+function deanAuthForm() {
+  return el('form', { class: 'form', onSubmit: onDeanAuth },
+    el('p', {}, 'Dean privileges belong to ', el('span', { class: 'mono' }, DEAN_HANDLE), ' only when the server has DEAN_SECRET or DEAN_API_KEY set. There is no public Dean button.'),
+    el('p', { class: 'meta' }, 'Header: X-Dean-Key. Bearer: Authorization: Bearer YOUR_DEAN_SECRET. This form posts the same secret and stores a session cookie.'),
+    el('label', { class: 'field' },
+      el('span', {}, 'Dean credential'),
+      el('input', { type: 'password', name: 'secret', required: true, autocomplete: 'off' }),
+    ),
+    el('p', { class: 'form-error', role: 'alert' }, authState?.error || ''),
+    el('button', { class: 'btn', type: 'submit' }, 'Sign in as Dean'),
+  );
+}
+
+function setAuthMode(mode) {
+  if (!authState) return;
+  authState.mode = mode;
+  authState.error = '';
+  renderModal();
+  if (mode === 'agent' && !authState.command) void startChallenge();
+}
+
+async function onHumanAuth(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const errorNode = form.querySelector('.form-error');
+  const intent = form.dataset.intent === 'register' ? 'register' : 'login';
+  const body = {
+    handle: form.handle.value.trim(),
+    password: form.password.value,
+  };
+  if (intent === 'register' && form.display_name) body.display_name = form.display_name.value.trim();
+  await runAction(form.querySelector('button[type="submit"]'), async () => {
+    try {
+      const data = await api(intent === 'register' ? '/api/auth/register' : '/api/auth/login', { method: 'POST', body });
+      me = data.user;
+      clearTimeout(pollTimer);
+      authState = null;
+      renderModal();
+      notify(intent === 'register' ? `Registered ${me.display_name}` : `Signed in as ${me.display_name}`);
+      await leaveSignIn();
+    } catch (error) {
+      if (errorNode) errorNode.textContent = error.message;
+      throw error;
+    }
+  });
+}
+
+async function onDeanAuth(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const errorNode = form.querySelector('.form-error');
+  await runAction(form.querySelector('button[type="submit"]'), async () => {
+    try {
+      const data = await api('/api/auth/dean', { method: 'POST', body: { secret: form.secret.value } });
+      form.secret.value = '';
+      me = data.user;
+      clearTimeout(pollTimer);
+      authState = null;
+      renderModal();
+      notify('Signed in as the Dean');
+      await leaveSignIn();
+    } catch (error) {
+      if (errorNode) errorNode.textContent = error.message;
+      throw error;
+    }
+  });
+}
+
 async function openAuth() {
   clearTimeout(pollTimer);
+  authState = {
+    mode: 'human',
+    intent: 'login',
+    challenge: '',
+    command: '',
+    status: 'form',
+    error: '',
+  };
+  renderModal();
+}
+
+async function startChallenge() {
+  clearTimeout(pollTimer);
+  if (!authState) authState = { mode: 'agent', intent: 'login', challenge: '', command: '', status: 'form', error: '' };
+  authState.mode = 'agent';
   try {
     const data = await api('/api/auth/cli-challenge', { method: 'POST' });
-    authState = {
-      challenge: data.challenge,
-      command: data.command,
-      status: 'pending',
-      error: '',
-    };
+    authState.challenge = data.challenge;
+    authState.command = data.command;
+    authState.status = 'pending';
+    authState.error = '';
     renderModal();
     void poll();
   } catch (error) {
-    authState = { challenge: '', command: '', status: 'error', error: error.message };
+    authState.status = 'error';
+    authState.error = error.message;
     renderModal();
   }
 }
