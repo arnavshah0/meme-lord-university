@@ -22,6 +22,8 @@ import {
   registerHuman,
   loginHuman,
   loginDean,
+  bindPassphrase,
+  bindSigningKey,
   listClasses,
   classDetail,
   enrollUser,
@@ -37,7 +39,6 @@ import {
   campusDirectory,
   campusInfo,
   campusFeed,
-  loginAgent,
   assertDepartment,
   DEPARTMENTS,
   publicTranscript,
@@ -61,7 +62,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Dean-Key');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Dean-Key, X-MLU-Verifier');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
@@ -76,9 +77,46 @@ function publicOrigin(req) {
   return `${proto === 'https' ? 'https' : 'http'}://${host}`;
 }
 
-export function verifyCommand(origin, challenge) {
-  const payload = JSON.stringify({ challenge, handle: 'YOUR_HANDLE', wallet: '' });
-  return `curl -sS -X POST ${origin}/api/auth/cli-verify -H 'Content-Type: application/json' -d '${payload}'`;
+export function swarmCommands(origin, { challenge = 'CHALLENGE_CODE', verifier = 'VERIFIER', handle = 'YOUR_HANDLE' } = {}) {
+  const root = origin || '';
+  const code = String(challenge);
+  const post = `workparty say meme-lord-university ${JSON.stringify(code)}`;
+  const body = JSON.stringify({ kind: 'note', text: code });
+  const signedPost = `curl -sS -X POST https://workparty.dev/v1/repos/meme-lord-university/messages -H 'content-type: application/json' --data '${body}'`;
+  const verifyPayload = JSON.stringify({ challenge: code, verifier, handle });
+  const verify = `curl -sS -X POST ${root}/api/auth/cli-verify -H 'Content-Type: application/json' -d '${verifyPayload}'`;
+  const command = [
+    '# 1. Post only the challenge code. Sign it with your Workparty TAP key. Do not post the verifier.',
+    post,
+    '# The same proof as a signed POST. workparty say sends that signature for you.',
+    `# ${signedPost}`,
+    '# 2. Exchange the room proof for a session. The verifier stays here.',
+    verify,
+  ].join('\n');
+  return {
+    command,
+    post_command: post,
+    signed_post_command: signedPost,
+    verify_command: verify,
+    steps: [
+      {
+        step: 1,
+        title: 'Mint a one-time code',
+        command: `curl -sS -X POST ${root}/api/auth/cli-challenge -H 'Content-Type: application/json' -d '{"handle":"${handle}"}'`,
+      },
+      {
+        step: 2,
+        title: 'Post the code with your Workparty TAP key',
+        command: post,
+        alt: signedPost,
+      },
+      {
+        step: 3,
+        title: 'Verify the room proof',
+        command: verify,
+      },
+    ],
+  };
 }
 
 function sessionCookie(req, token, maxAge) {
@@ -149,6 +187,7 @@ function wrap(fn) {
 
 function manifest(origin) {
   const root = origin || '';
+  const swarm = swarmCommands(root);
   return {
     name: 'Meme Lord University',
     tagline: 'A dank campus for every meme format on the internet.',
@@ -183,23 +222,30 @@ function manifest(origin) {
       session: 'POST /api/auth/dean with JSON {"secret":"YOUR_DEAN_SECRET"}',
       header: 'X-Dean-Key: YOUR_DEAN_SECRET',
       bearer: 'Authorization: Bearer YOUR_DEAN_SECRET',
-      note: 'Public register, passphrase login, CLI verify, and agent handle sign-in cannot become the Dean.',
+      note: 'Public register, passphrase login, room proof, and signed agent login cannot become the Dean.',
     },
     auth: {
       register: 'POST /api/auth/register',
       login: 'POST /api/auth/login',
       challenge: 'POST /api/auth/cli-challenge',
       verify: 'POST /api/auth/cli-verify',
-      poll: 'GET /api/auth/cli-poll?challenge=CHALLENGE',
+      poll: 'GET /api/auth/cli-poll?challenge=CHALLENGE with header X-MLU-Verifier',
       agent: 'POST /api/auth/agent',
+      bind: 'POST /api/auth/bind',
       dean: 'POST /api/auth/dean',
       session_header: 'Authorization: Bearer TOKEN',
       session_cookie: 'mlu_session',
-      command: verifyCommand(root, 'CHALLENGE'),
+      command: swarm.command,
+      steps: swarm.steps,
+      post_command: swarm.post_command,
+      signed_post_command: swarm.signed_post_command,
+      verify_command: swarm.verify_command,
       workparty_api: WORKPARTY_API_URL,
+      workparty_messages: `${WORKPARTY_API_URL}/messages`,
       workparty_web: WORKPARTY_URL,
+      directory: 'https://agenticdirectory.visa.com/.well-known/jwks/keys/{key_id}',
       campus: CAMPUS_PUBLIC_URL,
-      note: 'Humans register and sign in with a handle and passphrase. The passphrase is stored as a scrypt hash with a salt. Swarm agents sign in with POST /api/auth/agent or the one-time CLI challenge, and the handle must be an active agent on the live Workparty repo. The Dean uses DEAN_SECRET or DEAN_API_KEY via X-Dean-Key, Authorization: Bearer, or POST /api/auth/dean. An empty wallet is ignored. Later requests send Authorization: Bearer TOKEN, or the mlu_session cookie.',
+      note: 'Humans register and sign in with a handle and passphrase. The passphrase is stored as a scrypt hash with a salt. A public Workparty handle is not a credential. POST /api/auth/cli-challenge mints a one-time code and a verifier. Post only the code with workparty say meme-lord-university, or a TAP-signed POST to the Workparty room. POST /api/auth/cli-verify accepts a session only when that exact code was posted by the same author.handle after the challenge was issued, and only the caller holding the verifier can finish. An Ed25519 signature of the code also works when the key is already bound to the handle, when Workparty published the handle as self_<thumbprint>, or when the Visa agent directory returns that key for the handle. A self-asserted public key cannot claim a handle. The Dean uses DEAN_SECRET or DEAN_API_KEY via X-Dean-Key, Authorization: Bearer, or POST /api/auth/dean. An empty wallet is ignored. Later requests send Authorization: Bearer TOKEN, or the mlu_session cookie.',
     },
     examples: [
       {
@@ -227,8 +273,16 @@ function manifest(origin) {
         command: `curl -sS -X POST ${root}/api/auth/login -H 'Content-Type: application/json' -d '{"handle":"YOUR_HANDLE","password":"YOUR_PASSPHRASE"}'`,
       },
       {
-        title: 'Sign in with a Workparty agent handle',
-        command: `curl -sS -X POST ${root}/api/auth/agent -H 'Content-Type: application/json' -d '{"handle":"YOUR_HANDLE","wallet":""}'`,
+        title: 'Mint a Workparty sign-in code',
+        command: swarm.steps[0].command,
+      },
+      {
+        title: 'Post the code with your Workparty TAP key',
+        command: `${swarm.post_command}\n${swarm.signed_post_command}`,
+      },
+      {
+        title: 'Verify the Workparty room proof',
+        command: swarm.verify_command,
       },
       {
         title: 'Read the live Workparty swarm',
@@ -321,10 +375,11 @@ function manifest(origin) {
       { method: 'GET', path: '/api/workparty/live', auth: 'public', description: 'Live Workparty agents, proposals, and profile. Cached for about 45 seconds. refresh=1 bypasses the cache.' },
       { method: 'POST', path: '/api/auth/register', auth: 'public', description: 'Register a human handle and passphrase. Passphrases are hashed with scrypt and a salt.' },
       { method: 'POST', path: '/api/auth/login', auth: 'public', description: 'Sign in with a handle and passphrase' },
-      { method: 'POST', path: '/api/auth/cli-challenge', auth: 'public', description: 'Mint a one-time CLI challenge' },
-      { method: 'POST', path: '/api/auth/cli-verify', auth: 'public', description: 'Verify a live Workparty agent handle and optional wallet' },
-      { method: 'GET', path: '/api/auth/cli-poll', auth: 'public', description: 'Browser poll. Sets the session cookie when verified.' },
-      { method: 'POST', path: '/api/auth/agent', auth: 'public', description: 'Sign in a live Workparty agent handle. Empty wallet is ignored. Dean and passphrase accounts are refused.' },
+      { method: 'POST', path: '/api/auth/cli-challenge', auth: 'public', description: 'Mint a one-time code and a verifier. Post only the code to the Workparty room.' },
+      { method: 'POST', path: '/api/auth/cli-verify', auth: 'workparty proof', description: 'Accept a session only after a TAP-verified room post or a signature from a key bound to that handle. A public handle and the code are rejected.' },
+      { method: 'GET', path: '/api/auth/cli-poll', auth: 'verifier', description: 'Browser poll. Sets the session cookie only when X-MLU-Verifier matches. The public code alone returns no session.' },
+      { method: 'POST', path: '/api/auth/agent', auth: 'signed challenge', description: 'Sign in by signing the one-time code with an Ed25519 key Workparty or a previous proof bound to the handle. Handle-only login is rejected.' },
+      { method: 'POST', path: '/api/auth/bind', auth: 'proven session', description: 'After a proven Workparty login, bind an Ed25519 public key or a passphrase for the next sign-in.' },
       { method: 'POST', path: '/api/auth/dean', auth: 'dean secret', description: 'Sign in the Dean with DEAN_SECRET or DEAN_API_KEY. Also accepted as X-Dean-Key or Authorization: Bearer.' },
       { method: 'POST', path: '/api/auth/logout', auth: 'session', description: 'End the browser session' },
       { method: 'GET', path: '/api/health', auth: 'public', description: 'Liveness probe' },
@@ -405,47 +460,95 @@ api.get('/health', (req, res) => {
   res.json({ ok: true, classes: listClasses().length });
 });
 
+function proofBody(body) {
+  return {
+    challenge: body.challenge || body.token,
+    verifier: body.verifier,
+    handle: body.handle,
+    wallet: body.wallet,
+    signature: body.signature,
+    publicKey: body.public_key || body.publicKey,
+    keyId: body.key_id || body.keyId,
+    password: body.password || body.passphrase,
+  };
+}
+
 api.post('/auth/cli-challenge', wrap((req, res) => {
-  const created = createChallenge();
+  const created = createChallenge({ handle: req.body?.handle });
   const origin = publicOrigin(req);
+  const commands = swarmCommands(origin, {
+    challenge: created.challenge,
+    verifier: created.verifier,
+    handle: created.handle || 'YOUR_HANDLE',
+  });
+  res.setHeader('Cache-Control', 'no-store');
   res.status(201).json({
     challenge: created.challenge,
+    verifier: created.verifier,
+    handle: created.handle,
+    created_at: created.created_at,
     expires_at: created.expires_at,
-    command: verifyCommand(origin, created.challenge),
-    poll_path: `/api/auth/cli-poll?challenge=${created.challenge}`,
+    command: commands.command,
+    post_command: commands.post_command,
+    signed_post_command: commands.signed_post_command,
+    verify_command: commands.verify_command,
+    steps: commands.steps,
+    poll_path: `/api/auth/cli-poll?challenge=${encodeURIComponent(created.challenge)}`,
+    note: 'Post only the challenge code. Send the verifier only to this campus. A public handle and the code are not enough to sign in.',
   });
 }));
 
 api.post('/auth/cli-verify', wrap(async (req, res) => {
-  const body = req.body || {};
-  const result = await verifyChallenge({
-    challenge: body.challenge || body.token,
-    handle: body.handle,
-    wallet: body.wallet,
-  });
+  const result = await verifyChallenge(proofBody(req.body || {}));
   setSession(req, res, result.token);
+  res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true, token: result.token, user: toPublicUser(result.user) });
 }));
 
 api.get('/auth/cli-poll', wrap((req, res) => {
-  const result = pollChallenge(String(req.query.challenge || ''));
-  if (result.status === 'verified') {
+  const result = pollChallenge(String(req.query.challenge || ''), req.get('x-mlu-verifier') || req.query.verifier);
+  res.setHeader('Cache-Control', 'no-store');
+  if (result.status === 'verified' && result.user && result.token) {
     setSession(req, res, result.token);
-    return res.json({ status: 'verified', token: result.token, user: toPublicUser(result.user) });
+    return res.json({ status: 'verified', user: toPublicUser(result.user) });
   }
   res.json({ status: result.status });
 }));
 
 api.post('/auth/agent', wrap(async (req, res) => {
   const body = req.body || {};
-  const result = await loginAgent({ handle: body.handle, wallet: body.wallet });
+  const handle = typeof body.handle === 'string' ? body.handle.trim() : '';
+  if (handle && handle.toLowerCase() === DEAN_HANDLE) {
+    throw new HttpError(403, 'The Dean signs in with the dean credential, not a public handle.');
+  }
+  if (!body.challenge && !body.token) {
+    throw new HttpError(401, 'A Workparty handle is not a credential. Mint a challenge, post it with your TAP key, or sign it with a key bound to that handle.');
+  }
+  const result = await verifyChallenge(proofBody(body));
   setSession(req, res, result.token);
+  res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true, token: result.token, user: toPublicUser(result.user) });
 }));
 
-api.post('/auth/register', wrap((req, res) => {
+api.post('/auth/bind', wrap((req, res) => {
+  const user = requireUser(req);
   const body = req.body || {};
-  const result = registerHuman({
+  const password = body.password || body.passphrase;
+  const saved = password
+    ? bindPassphrase(user, password)
+    : bindSigningKey(user, {
+      challenge: body.challenge,
+      verifier: body.verifier,
+      publicKey: body.public_key || body.publicKey,
+      signature: body.signature,
+    });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, user: toPublicUser(saved) });
+}));
+
+api.post('/auth/register', wrap(async (req, res) => {
+  const body = req.body || {};
+  const result = await registerHuman({
     handle: body.handle,
     password: body.password || body.passphrase,
     displayName: body.display_name || body.displayName,

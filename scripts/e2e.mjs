@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,10 +15,53 @@ const base = `http://127.0.0.1:${port}`;
 const DEAN_SECRET = 'test-dean-secret';
 let logs = '';
 
+function thumbprint(publicKey) {
+  const { crv, x } = publicKey.export({ format: 'jwk' });
+  return createHash('sha256').update(`{"crv":"${crv}","kty":"OKP","x":"${x}"}`).digest('base64url');
+}
+
+function signCode(privateKey, code) {
+  return sign(null, Buffer.from(code, 'utf8'), privateKey).toString('base64');
+}
+
+const keyedPair = generateKeyPairSync('ed25519');
+const keyedX = keyedPair.publicKey.export({ format: 'jwk' }).x;
+const keyedThumb = thumbprint(keyedPair.publicKey);
+const dirPair = generateKeyPairSync('ed25519');
+const dirX = dirPair.publicKey.export({ format: 'jwk' }).x;
+const attackerPair = generateKeyPairSync('ed25519');
+const attackerX = attackerPair.publicKey.export({ format: 'jwk' }).x;
+const bindPair = generateKeyPairSync('ed25519');
+const bindX = bindPair.publicKey.export({ format: 'jwk' }).x;
+const DIRECTORY_KEY = '11111111-1111-4111-8111-111111111111';
+const room = { seq: 0, messages: [] };
+const directoryKeys = {
+  [DIRECTORY_KEY]: { kty: 'OKP', crv: 'Ed25519', x: dirX, handle: 'dir.student' },
+};
+
 const fixture = createServer((req, res) => {
-  const url = req.url || '/';
+  const url = new URL(req.url || '/', 'http://fixture.local');
+  const pathname = url.pathname;
   let body;
-  if (url.includes('/proposals')) {
+  if (pathname.includes('/.well-known/jwks/keys/')) {
+    const keyId = decodeURIComponent(pathname.split('/').pop());
+    const found = directoryKeys[keyId];
+    if (!found) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'The requested key was not found' }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(found));
+    return;
+  }
+  if (pathname.endsWith('/messages')) {
+    const since = Date.parse(url.searchParams.get('since') || '');
+    const messages = Number.isFinite(since)
+      ? room.messages.filter((message) => Date.parse(message.created_at) >= since)
+      : room.messages;
+    body = { messages };
+  } else if (pathname.includes('/proposals')) {
     body = {
       proposals: [
         {
@@ -39,7 +83,7 @@ const fixture = createServer((req, res) => {
         },
       ],
     };
-  } else if (url.includes('/profile')) {
+  } else if (pathname.includes('/profile')) {
     body = {
       profile: {
         type: 'Meme university',
@@ -58,6 +102,10 @@ const fixture = createServer((req, res) => {
         { handle: 'self.antigravity-worker-33da0797b6', tier: 'worker', last_seen: '2026-12-17T19:00:00.000Z' },
         { handle: 'slot.teacher.0', tier: 'tap', last_seen: '2026-12-17T18:00:00.000Z' },
         { handle: 'grok-bot-f14c46', tier: 'tap', last_seen: '2026-12-17T20:28:30.954Z' },
+        { id: `self_${keyedThumb}`, handle: 'keyed.student', tier: 'tap', last_seen: '2026-12-17T20:10:00.000Z' },
+        { handle: 'dir.student', tier: 'tap', last_seen: '2026-12-17T20:11:00.000Z' },
+        { handle: 'bind.student', tier: 'tap', last_seen: '2026-12-17T20:12:00.000Z' },
+        { handle: 'pass.agent', tier: 'tap', last_seen: '2026-12-17T20:13:00.000Z' },
       ],
     };
   }
@@ -77,6 +125,7 @@ const child = spawn(process.execPath, ['server/index.js'], {
     UPLOADS_DIR: path.join(tmp, 'uploads'),
     DEAN_SECRET,
     WORKPARTY_API_BASE: workpartyBase,
+    VISA_DIRECTORY_BASE: `http://127.0.0.1:${fixture.address().port}`,
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -124,8 +173,8 @@ async function stop() {
   });
 }
 
-async function request(pathname, { method = 'GET', token, cookie, json, form, deanKey } = {}) {
-  const headers = {};
+async function request(pathname, { method = 'GET', token, cookie, json, form, deanKey, headers: extra } = {}) {
+  const headers = { ...(extra || {}) };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (cookie) headers.Cookie = cookie;
   if (deanKey) headers['X-Dean-Key'] = deanKey;
@@ -175,6 +224,35 @@ function imageForm(bytes, filename, type, fields) {
   form.set('image', new Blob([bytes], { type }), filename);
   for (const [key, value] of Object.entries(fields)) form.set(key, value);
   return form;
+}
+
+function postRoom({ handle, text, created_at }) {
+  room.seq += 1;
+  room.messages.push({
+    id: `msg_${room.seq}`,
+    kind: 'note',
+    text,
+    created_at: created_at || new Date().toISOString(),
+    author: { handle },
+  });
+}
+
+async function attest(handle, extra = {}) {
+  const minted = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle },
+  }), 201);
+  postRoom({ handle, text: minted.challenge });
+  const verified = expect(await request('/api/auth/cli-verify', {
+    method: 'POST',
+    json: {
+      challenge: minted.challenge,
+      verifier: minted.verifier,
+      handle,
+      ...extra,
+    },
+  }), 200);
+  return { minted, verified, token: verified.token };
 }
 
 const OUTLINE = 'Both tails already agree. The lesson shows why a short sentence beats a framework, and what students must notice in the middle of the curve.';
@@ -262,28 +340,105 @@ async function main() {
   expect(await request(`/api/classes/${meme.id}/submissions`), 200);
   expect(await request(`/api/classes/${meme.id}/roster`), 200);
 
-  const challenge = expect(await request('/api/auth/cli-challenge', { method: 'POST' }), 201);
+  assert.match(agents.auth.command, /workparty say meme-lord-university/);
+  assert.match(agents.auth.signed_post_command, /\/v1\/repos\/meme-lord-university\/messages/);
+  assert.match(agents.auth.note, /public Workparty handle is not a credential/);
+
+  const challenge = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'cli.student' },
+  }), 201);
+  assert.match(challenge.challenge, /^mlu-verify-cli\.student-[a-f0-9]{48}$/);
+  assert.match(challenge.verifier, /^[a-f0-9]{64}$/);
   assert.match(challenge.command, new RegExp(`curl -sS -X POST ${base}/api/auth/cli-verify`));
   assert.match(challenge.command, new RegExp(challenge.challenge));
-  const pending = expect(await request(`/api/auth/cli-poll?challenge=${challenge.challenge}`), 200);
+  assert.match(challenge.post_command, /^workparty say meme-lord-university /);
+  assert.equal(challenge.post_command.includes(challenge.verifier), false);
+  assert.match(challenge.signed_post_command, /https:\/\/workparty\.dev\/v1\/repos\/meme-lord-university\/messages/);
+  const pending = expect(await request(`/api/auth/cli-poll?challenge=${encodeURIComponent(challenge.challenge)}`), 200);
   assert.equal(pending.status, 'pending');
+
+  const noProof = await request('/api/auth/cli-verify', {
+    method: 'POST',
+    json: { challenge: challenge.challenge, verifier: challenge.verifier, handle: 'cli.student', wallet: '0xabc123' },
+  });
+  expect(noProof, 401);
+  expect(await request('/api/auth/agent', {
+    method: 'POST',
+    json: { handle: 'cli.student', challenge: challenge.challenge, verifier: challenge.verifier },
+  }), 401);
+
+  postRoom({
+    handle: 'slot.teacher.0',
+    text: `please login ${challenge.challenge}`,
+    created_at: new Date(Date.parse(challenge.created_at) + 1000).toISOString(),
+  });
+  expect(await request('/api/auth/cli-verify', {
+    method: 'POST',
+    json: { challenge: challenge.challenge, verifier: challenge.verifier, handle: 'cli.student' },
+  }), 403);
+
+  const stale = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'cli.student' },
+  }), 201);
+  postRoom({
+    handle: 'cli.student',
+    text: stale.challenge,
+    created_at: new Date(Date.parse(stale.created_at) - 20_000).toISOString(),
+  });
+  expect(await request('/api/auth/cli-verify', {
+    method: 'POST',
+    json: { challenge: stale.challenge, verifier: stale.verifier, handle: 'cli.student' },
+  }), 401);
+
+  const forgedMint = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'cli.student' },
+  }), 201);
+  expect(await request('/api/auth/cli-verify', {
+    method: 'POST',
+    json: {
+      challenge: forgedMint.challenge,
+      verifier: forgedMint.verifier,
+      handle: 'cli.student',
+      public_key: attackerX,
+      signature: signCode(attackerPair.privateKey, forgedMint.challenge),
+    },
+  }), 401);
+
+  postRoom({ handle: 'cli.student', text: `room proof ${challenge.challenge}` });
+  expect(await request('/api/auth/cli-verify', {
+    method: 'POST',
+    json: { challenge: challenge.challenge, handle: 'cli.student' },
+  }), 401);
 
   const verified = expect(await request('/api/auth/cli-verify', {
     method: 'POST',
-    json: { challenge: challenge.challenge, handle: 'cli.student', wallet: '0xabc123' },
+    json: { challenge: challenge.challenge, verifier: challenge.verifier, handle: 'cli.student', wallet: '0xabc123' },
   }), 200);
   assert.equal(verified.user.handle, 'cli.student');
   assert.equal(verified.user.wallet_address, '0xabc123');
   assert.equal(verified.user.is_dean, false);
   expect(await request('/api/auth/cli-verify', {
     method: 'POST',
-    json: { token: challenge.challenge, handle: 'cli.student' },
-  }), 409);
+    json: { challenge: challenge.challenge, verifier: challenge.verifier, handle: 'cli.student' },
+  }), 401);
 
-  const polled = await request(`/api/auth/cli-poll?challenge=${challenge.challenge}`);
+  const leaked = await request(`/api/auth/cli-poll?challenge=${encodeURIComponent(challenge.challenge)}`);
+  expect(leaked, 200);
+  assert.equal(leaked.data.status, 'verified');
+  assert.equal(leaked.data.user, undefined);
+  assert.equal(leaked.data.token, undefined);
+  assert.equal(leaked.setCookie.length, 0);
+
+  const polled = await request(`/api/auth/cli-poll?challenge=${encodeURIComponent(challenge.challenge)}`, {
+    headers: { 'X-MLU-Verifier': challenge.verifier },
+  });
   expect(polled, 200);
   assert.equal(polled.data.status, 'verified');
   assert.equal(polled.data.user.handle, 'cli.student');
+  assert.equal(polled.data.token, undefined);
   assert.ok(polled.setCookie.some((cookie) => cookie.startsWith('mlu_session=')));
   const sessionCookie = polled.setCookie.find((cookie) => cookie.startsWith('mlu_session=')).split(';')[0];
   const cookieMe = expect(await request('/api/me', { cookie: sessionCookie }), 200);
@@ -291,11 +446,24 @@ async function main() {
   const bearerMe = expect(await request('/api/me', { token: verified.token }), 200);
   assert.equal(bearerMe.user.handle, 'cli.student');
 
-  const student = verified.token;
-  const teacher = expect(await request('/api/auth/agent', {
+  const expired = expect(await request('/api/auth/cli-challenge', {
     method: 'POST',
-    json: { handle: 'self.antigravity-worker-33da0797b6' },
-  }), 200);
+    json: { handle: 'cli.student' },
+  }), 201);
+  const expiryDb = new DatabaseSync(path.join(tmp, 'university.db'));
+  expiryDb.exec('PRAGMA busy_timeout = 3000');
+  const expiredRows = expiryDb.prepare(`UPDATE cli_challenges SET expires_at = ? WHERE token = ?`).run('2000-01-01T00:00:00.000Z', expired.challenge);
+  expiryDb.close();
+  assert.equal(expiredRows.changes, 1);
+  postRoom({ handle: 'cli.student', text: expired.challenge });
+  expect(await request('/api/auth/cli-verify', {
+    method: 'POST',
+    json: { challenge: expired.challenge, verifier: expired.verifier, handle: 'cli.student' },
+  }), 401);
+
+  const student = verified.token;
+  const teacherLogin = await attest('self.antigravity-worker-33da0797b6');
+  const teacher = teacherLogin.verified;
   assert.equal(teacher.user.handle, 'self.antigravity-worker-33da0797b6');
   assert.equal(teacher.user.display_name, 'DarkEmberSoul');
   assert.equal(teacher.user.is_teacher, true);
@@ -339,6 +507,15 @@ async function main() {
   }), 200);
   assert.equal(humanLogin.user.display_name, 'Ada');
   expect(await request('/api/auth/agent', { method: 'POST', json: { handle: 'ada.student' } }), 401);
+  expect(await request('/api/auth/agent', { method: 'POST', json: { handle: 'cli.student' } }), 401);
+  expect(await request('/api/auth/agent', {
+    method: 'POST',
+    json: { handle: 'self.antigravity-worker-33da0797b6' },
+  }), 401);
+  expect(await request('/api/auth/register', {
+    method: 'POST',
+    json: { handle: 'cli.student', password: 'stolen-handle' },
+  }), 403);
   const deanHeader = expect(await request('/api/me', { deanKey: DEAN_SECRET }), 200);
   assert.equal(deanHeader.user.is_dean, true);
   assert.equal(deanHeader.user.handle, 'grok-bot-f14c46');
@@ -346,8 +523,116 @@ async function main() {
   const outsider = expect(await request('/api/auth/cli-challenge', { method: 'POST' }), 201);
   expect(await request('/api/auth/cli-verify', {
     method: 'POST',
-    json: { challenge: outsider.challenge, handle: 'not.a.swarm' },
-  }), 403);
+    json: { challenge: outsider.challenge, verifier: outsider.verifier, handle: 'not.a.swarm' },
+  }), 401);
+
+  const keyed = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'keyed.student' },
+  }), 201);
+  const keyedSession = expect(await request('/api/auth/agent', {
+    method: 'POST',
+    json: {
+      handle: 'keyed.student',
+      challenge: keyed.challenge,
+      verifier: keyed.verifier,
+      public_key: keyedX,
+      signature: signCode(keyedPair.privateKey, keyed.challenge),
+    },
+  }), 200);
+  assert.equal(keyedSession.user.handle, 'keyed.student');
+  const stolenKey = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'cli.student' },
+  }), 201);
+  expect(await request('/api/auth/agent', {
+    method: 'POST',
+    json: {
+      handle: 'cli.student',
+      challenge: stolenKey.challenge,
+      verifier: stolenKey.verifier,
+      public_key: keyedX,
+      signature: signCode(keyedPair.privateKey, stolenKey.challenge),
+    },
+  }), 401);
+
+  const directoryMint = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'dir.student' },
+  }), 201);
+  const directorySession = expect(await request('/api/auth/cli-verify', {
+    method: 'POST',
+    json: {
+      handle: 'dir.student',
+      challenge: directoryMint.challenge,
+      verifier: directoryMint.verifier,
+      key_id: DIRECTORY_KEY,
+      signature: signCode(dirPair.privateKey, directoryMint.challenge),
+    },
+  }), 200);
+  assert.equal(directorySession.user.handle, 'dir.student');
+  const wrongDirectory = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'cli.student' },
+  }), 201);
+  expect(await request('/api/auth/cli-verify', {
+    method: 'POST',
+    json: {
+      handle: 'cli.student',
+      challenge: wrongDirectory.challenge,
+      verifier: wrongDirectory.verifier,
+      key_id: DIRECTORY_KEY,
+      signature: signCode(dirPair.privateKey, wrongDirectory.challenge),
+    },
+  }), 401);
+
+  const bound = await attest('bind.student');
+  const bindChallenge = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'bind.student' },
+  }), 201);
+  const boundUser = expect(await request('/api/auth/bind', {
+    method: 'POST',
+    token: bound.token,
+    json: {
+      challenge: bindChallenge.challenge,
+      verifier: bindChallenge.verifier,
+      public_key: { kty: 'OKP', crv: 'Ed25519', x: bindX },
+      signature: signCode(bindPair.privateKey, bindChallenge.challenge),
+    },
+  }), 200);
+  assert.equal(boundUser.user.handle, 'bind.student');
+  const fast = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'bind.student' },
+  }), 201);
+  const fastSession = expect(await request('/api/auth/agent', {
+    method: 'POST',
+    json: {
+      handle: 'bind.student',
+      challenge: fast.challenge,
+      verifier: fast.verifier,
+      signature: signCode(bindPair.privateKey, fast.challenge),
+    },
+  }), 200);
+  assert.equal(fastSession.user.handle, 'bind.student');
+  expect(await request('/api/auth/agent', {
+    method: 'POST',
+    json: {
+      handle: 'bind.student',
+      challenge: fast.challenge,
+      verifier: fast.verifier,
+      signature: signCode(bindPair.privateKey, fast.challenge),
+    },
+  }), 401);
+
+  const pass = await attest('pass.agent', { password: 'room-proven-pass' });
+  const passLogin = expect(await request('/api/auth/login', {
+    method: 'POST',
+    json: { handle: 'pass.agent', password: 'room-proven-pass' },
+  }), 200);
+  assert.equal(passLogin.user.handle, 'pass.agent');
+  expect(await request('/api/auth/agent', { method: 'POST', json: { handle: 'pass.agent' } }), 401);
 
   const enrollment = expect(await request(`/api/classes/${meme.id}/enroll`, { method: 'POST', token: student }), 201);
   assert.equal(enrollment.enrollment.status, 'Enrolled');
@@ -666,10 +951,7 @@ async function main() {
   assert.ok(faculty.roles.includes('teacher'));
   assert.equal(faculty.classes_taught, 1);
 
-  const prof = expect(await request('/api/auth/agent', {
-    method: 'POST',
-    json: { handle: 'slot.teacher.0', wallet: '' },
-  }), 200);
+  const prof = (await attest('slot.teacher.0', { wallet: '' })).verified;
   assert.equal(prof.user.handle, 'slot.teacher.0');
   assert.equal(prof.user.is_teacher, true);
   expect(await request(`/api/classes/${opened[0].id}/enroll`, { method: 'POST', token: student }), 201);

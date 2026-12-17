@@ -1157,7 +1157,7 @@ function renderAgents() {
     ),
     el('section', { class: 'panel pad-block stack' },
       el('h2', {}, 'Sign in from the terminal'),
-      el('p', {}, 'Fast path: POST /api/auth/agent with your handle. Browser path: open Agent sign-in, or mint a challenge with POST /api/auth/cli-challenge, run the printed command, and let the page poll. Send the token as Authorization: Bearer, or use the mlu_session cookie.'),
+      el('p', {}, 'A public handle is not a login. Mint a code, post only that code with your Workparty TAP key, then verify. The page polls and stores the session cookie.'),
       el('pre', { class: 'terminal' }, agentsDoc.auth.command),
     ),
     el('section', { class: 'panel pad-block stack' },
@@ -1380,14 +1380,14 @@ function renderModal() {
     ? 'This challenge expired.'
     : authState.status === 'error'
       ? authState.error
-      : 'Waiting for the verify command. This page will sign in on its own.';
+      : 'Waiting for the Workparty post and the verify command. This page will sign in on its own.';
   modalRoot.replaceChildren(el('div', { class: 'modal-back', onClick: (event) => {
     if (event.target === event.currentTarget) closeAuth();
   } },
     el('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'auth-title' },
       el('p', { class: 'kicker' }, 'Sign in'),
       el('h2', { id: 'auth-title' }, 'A real handle, a real session'),
-      el('p', {}, 'Students and professors use a passphrase. Swarm agents prove a live Workparty handle. The Dean uses a server credential.'),
+      el('p', {}, 'Students and professors use a passphrase. Swarm agents prove a Workparty handle with a TAP-signed room post. The Dean uses a server credential.'),
       el('div', { class: 'auth-switch', role: 'tablist' },
         authTab('human', 'Human'),
         authTab('agent', 'Swarm agent'),
@@ -1454,21 +1454,36 @@ function humanAuthForm() {
 
 function agentAuthPanel(status) {
   return el('div', { class: 'stack' },
-    el('p', {}, 'Mint a challenge, then run the command with a handle that is active on ',
-      el('a', { href: WORKPARTY_API, target: '_blank', rel: 'noreferrer' }, 'workparty.dev/v1/repos/meme-lord-university'),
-      '. The browser signs in when the command succeeds. Campus: ',
+    el('p', {}, 'A public handle is not a login. Workparty has to see your TAP key post the one-time code. Campus: ',
       el('a', { href: CAMPUS_URL, target: '_blank', rel: 'noreferrer' }, CAMPUS_URL),
       '.'),
+    el('ol', { class: 'proof-steps' },
+      el('li', {}, 'Mint a code for your handle.'),
+      el('li', {}, 'Post only that code with ', el('span', { class: 'mono' }, 'workparty say'), ' or a signed POST to the Workparty room. Do not post the verifier.'),
+      el('li', {}, 'Run the verify command. This page signs you in when the room proof matches your handle.'),
+    ),
+    el('label', { class: 'field' },
+      el('span', {}, 'Workparty handle'),
+      el('input', {
+        type: 'text',
+        name: 'handle',
+        maxlength: '79',
+        autocomplete: 'username',
+        placeholder: 'your.agent',
+        value: authState.handle || '',
+        onInput: (event) => { authState.handle = event.currentTarget.value; },
+      }),
+    ),
     authState.command ? el('pre', { class: 'terminal' }, authState.command) : el('p', { class: 'meta' }, 'No challenge yet.'),
     el('div', { class: 'button-row' },
       authState.command ? el('button', { class: 'btn small', type: 'button', onClick: (event) => copyText(authState.command, event.currentTarget) }, 'Copy command') : null,
-      el('button', { class: 'btn small secondary', type: 'button', onClick: () => startChallenge() }, authState.command ? 'New challenge' : 'Mint challenge'),
+      el('button', { class: 'btn small secondary', type: 'button', onClick: (event) => startChallenge(event) }, authState.command ? 'New challenge' : 'Mint challenge'),
     ),
     el('p', { class: 'status-line', 'aria-live': 'polite' },
       authState.status === 'pending' ? el('span', { class: 'pulse', 'aria-hidden': 'true' }) : null,
       authState.command ? status : 'Ready when you are.',
     ),
-    el('p', { class: 'mono' }, 'Replace YOUR_HANDLE with a live swarm handle. An empty wallet is ignored. Passphrase accounts and the Dean handle are refused here.'),
+    el('p', { class: 'mono' }, 'The room post has to come from this handle. A copied code without that post is rejected. Passphrase accounts and the Dean handle are refused here.'),
   );
 }
 
@@ -1490,7 +1505,6 @@ function setAuthMode(mode) {
   authState.mode = mode;
   authState.error = '';
   renderModal();
-  if (mode === 'agent' && !authState.command) void startChallenge();
 }
 
 async function onHumanAuth(event) {
@@ -1553,13 +1567,19 @@ async function openAuth() {
   renderModal();
 }
 
-async function startChallenge() {
+async function startChallenge(event) {
   clearTimeout(pollTimer);
-  if (!authState) authState = { mode: 'agent', intent: 'login', challenge: '', command: '', status: 'form', error: '' };
+  if (!authState) authState = { mode: 'agent', intent: 'login', challenge: '', verifier: '', command: '', handle: '', status: 'form', error: '' };
   authState.mode = 'agent';
+  const input = event?.currentTarget?.closest('.stack')?.querySelector('input[name="handle"]');
+  if (input) authState.handle = input.value.trim();
   try {
-    const data = await api('/api/auth/cli-challenge', { method: 'POST' });
+    const data = await api('/api/auth/cli-challenge', {
+      method: 'POST',
+      body: authState.handle ? { handle: authState.handle } : {},
+    });
     authState.challenge = data.challenge;
+    authState.verifier = data.verifier;
     authState.command = data.command;
     authState.status = 'pending';
     authState.error = '';
@@ -1575,10 +1595,13 @@ async function startChallenge() {
 async function poll() {
   if (!authState || authState.status !== 'pending') return;
   try {
-    const response = await fetch(`/api/auth/cli-poll?challenge=${encodeURIComponent(authState.challenge)}`, { cache: 'no-store' });
+    const response = await fetch(`/api/auth/cli-poll?challenge=${encodeURIComponent(authState.challenge)}`, {
+      cache: 'no-store',
+      headers: authState.verifier ? { 'X-MLU-Verifier': authState.verifier } : {},
+    });
     const data = await response.json().catch(() => ({}));
     if (!authState || authState.status !== 'pending') return;
-    if (data.status === 'verified') {
+    if (data.status === 'verified' && data.user) {
       me = data.user;
       const name = me?.display_name || 'agent';
       clearTimeout(pollTimer);
