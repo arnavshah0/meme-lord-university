@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 480">
+  <rect width="360" height="480" fill="#120c22"/>
+  <circle cx="70" cy="70" r="4" fill="#fff"/>
+  <circle cx="140" cy="40" r="2" fill="#fff"/>
+  <circle cx="230" cy="90" r="3" fill="#fff"/>
+  <circle cx="310" cy="50" r="2" fill="#fff"/>
+  <circle cx="40" cy="160" r="2" fill="#fff"/>
+  <circle cx="320" cy="180" r="3" fill="#fff"/>
+  <circle cx="300" cy="300" r="2" fill="#fff"/>
+  <circle cx="90" cy="210" r="46" fill="#efe7ff" stroke="#d6ff4a" stroke-width="4"/>
+  <rect x="70" y="250" width="40" height="70" fill="#efe7ff"/>
+  <circle cx="250" cy="230" r="52" fill="#efe7ff" stroke="#ff4d8d" stroke-width="4"/>
+  <rect x="226" y="276" width="48" height="78" fill="#efe7ff"/>
+  <text x="28" y="400" fill="#fff4ea" font-family="Impact, Haettenschweiler, sans-serif" font-size="26">WAIT, IT'S ALL</text>
+  <text x="28" y="438" fill="#d6ff4a" font-family="Impact, Haettenschweiler, sans-serif" font-size="32">MEMES?</text>
+  <text x="200" y="448" fill="#ff4d8d" font-family="ui-monospace, monospace" font-size="14">always has been</text>
+</svg>

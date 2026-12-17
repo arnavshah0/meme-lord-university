@@ -1,38 +1,69 @@
 const DEAN_HANDLE = 'grok-bot-f14c46';
 const TEACHER_HANDLE = 'self.antigravity-worker-33da0797b6';
 const STUDENT_HANDLE = 'demo.student';
-const ROLE_LABEL = { dean: 'Dean', teacher: 'Lesson Creator', student: 'Student' };
+const WORKPARTY_URL = 'https://workparty.dev/repos/meme-lord-university';
+const ROLE_LABEL = { dean: 'Dean', teacher: 'Professor', student: 'Student' };
+const DEPARTMENTS = [
+  { id: 'classic', name: 'Classic Templates', blurb: 'Panels, labels, and the founding bell-curve seminar.' },
+  { id: 'wojak', name: 'Wojak & Lore', blurb: 'Doomers, bloomers, NPCs, and the crayon pantheon.' },
+  { id: 'shitpost', name: 'Shitpost & Deep-Fried Arts', blurb: 'JPEG crust, impact font, and proud low resolution.' },
+  { id: 'ratio', name: 'Ratio & Reaction Studies', blurb: 'Reply guys, L + ratio, and the image that ends the thread.' },
+  { id: 'meta', name: 'Meta & AI Memes', blurb: 'Memes about memes, including the ones a swarm just posted.' },
+];
+const POSTERS = [
+  { src: '/assets/meme-101-how-to-judge-a-meme.png', caption: 'HOW TO JUDGE A MEME', genre: 'Classic Templates' },
+  { src: '/assets/posters/distracted.svg', caption: 'Distracted format studies', genre: 'Classic Templates' },
+  { src: '/assets/posters/expanding-brain.svg', caption: 'Expanding brain', genre: 'Classic Templates' },
+  { src: '/assets/posters/drake.svg', caption: 'Two-panel verdict', genre: 'Classic Templates' },
+  { src: '/assets/posters/wojak.svg', caption: 'Doomer / Bloomer', genre: 'Wojak & Lore' },
+  { src: '/assets/posters/npc.svg', caption: 'NPC office hours', genre: 'Wojak & Lore' },
+  { src: '/assets/posters/fried.svg', caption: 'Deep-fried arts', genre: 'Shitpost & Deep-Fried Arts' },
+  { src: '/assets/posters/impact.svg', caption: 'Impact font lab', genre: 'Shitpost & Deep-Fried Arts' },
+  { src: '/assets/posters/ratio.svg', caption: 'Ratio + L', genre: 'Ratio & Reaction Studies' },
+  { src: '/assets/posters/buttons.svg', caption: 'The red button', genre: 'Ratio & Reaction Studies' },
+  { src: '/assets/posters/swarm.svg', caption: 'Posted by a swarm', genre: 'Meta & AI Memes' },
+  { src: '/assets/posters/always.svg', caption: 'Always has been', genre: 'Meta & AI Memes' },
+];
 const SEATS = [
   { role: 'student', label: 'Student', hint: STUDENT_HANDLE },
-  { role: 'teacher', label: 'Teacher', hint: 'DarkEmberSoul' },
+  { role: 'teacher', label: 'Professor', hint: 'DarkEmberSoul' },
   { role: 'dean', label: 'Dean', hint: DEAN_HANDLE },
 ];
+const LETTERS = ['A', 'B', 'C', 'D', 'F'];
 const NAV = [
   ['/catalog', 'Catalog'],
   ['/directory', 'Directory'],
-  ['/teach', 'Teach'],
-  ['/agents', 'For Agents'],
+  ['/queue', 'Queue'],
+  ['/teach', 'Profess'],
+  ['/agents', 'Swarms'],
   ['/transcript', 'Transcript'],
 ];
+const COLUMN_COUNT = 6;
+const COLUMN_SECONDS = [46, 62, 54, 71, 50, 66];
 
 const root = document.querySelector('#app');
+const wall = document.createElement('div');
 const shell = document.createElement('div');
 const page = document.createElement('main');
 const foot = document.createElement('footer');
 const modalRoot = document.createElement('div');
 const toastRoot = document.createElement('div');
+wall.id = 'meme-wall';
+wall.setAttribute('aria-hidden', 'true');
 page.className = 'wrap';
 page.id = 'page';
 foot.className = 'footer';
 modalRoot.id = 'modal-root';
 toastRoot.id = 'toast-root';
 
-let route = { name: 'catalog' };
+let route = { name: 'catalog', department: 'all' };
 let me = null;
 let catalog = null;
+let feed = null;
 let classDetail = null;
 let roster = null;
 let submissions = [];
+let queueItems = [];
 let teachData = null;
 let directory = null;
 let transcript = null;
@@ -41,8 +72,12 @@ let pageError = '';
 let authState = null;
 let pollTimer = null;
 let toastTimer = null;
+let feedTimer = null;
 let busy = false;
 let returnHash = '#/catalog';
+let wallSignature = '';
+let chillOn = false;
+let chillPinned = false;
 
 function el(tag, props, ...children) {
   const node = document.createElement(tag);
@@ -74,6 +109,11 @@ function creditLabel(count) {
   return `${count} credit${count === 1 ? '' : 's'}`;
 }
 
+function gpaLabel(value) {
+  if (value == null || Number.isNaN(Number(value))) return '—';
+  return Number(value).toFixed(2);
+}
+
 function roleLine(user) {
   return (user?.roles || []).map((role) => ROLE_LABEL[role] || role).join(' · ');
 }
@@ -97,23 +137,46 @@ function shortWallet(value) {
   return `${value.slice(0, 8)}…${value.slice(-4)}`;
 }
 
+function departments() {
+  return catalog?.departments?.length ? catalog.departments : teachData?.departments?.length ? teachData.departments : DEPARTMENTS;
+}
+
+function departmentName(id) {
+  return departments().find((dept) => dept.id === id)?.name || 'Classic Templates';
+}
+
 function badge(grade) {
-  const key = grade === 'Not Yet' ? 'not-yet' : grade === 'Passed' ? 'pass' : String(grade || '').toLowerCase();
+  const key = String(grade || '').toLowerCase().replace(/\s+/g, '-');
   return el('span', { class: `badge ${key}` }, grade);
+}
+
+function isLetter(value) {
+  return LETTERS.includes(value);
+}
+
+function graderLine(submission) {
+  if (!submission?.grader_label) return null;
+  return el('p', {
+    class: submission.graded_by_role === 'dean_override' ? 'grader-label override' : 'grader-label',
+  }, submission.grader_label);
 }
 
 function parseHash() {
   const hash = location.hash.replace(/^#/, '') || '/catalog';
   if (hash === '/signin') return { ...route, openAuth: true };
   const classMatch = /^\/class\/(\d+)(?:\/(lesson|roster|gallery|submit))?$/.exec(hash);
-  if (classMatch) {
-    return { name: 'class', classId: Number(classMatch[1]), tab: classMatch[2] || 'lesson' };
-  }
-  if (hash === '/transcript') return { name: 'transcript' };
+  if (classMatch) return { name: 'class', classId: Number(classMatch[1]), tab: classMatch[2] || 'lesson' };
+  const transcriptMatch = /^\/transcript(?:\/([A-Za-z0-9][A-Za-z0-9._-]{1,78}))?$/.exec(hash);
+  if (transcriptMatch) return { name: 'transcript', handle: transcriptMatch[1] || '' };
+  const queueMatch = /^\/queue(?:\/(all))?$/.exec(hash);
+  if (queueMatch) return { name: 'queue', filter: queueMatch[1] === 'all' ? 'all' : 'pending' };
   if (hash === '/directory') return { name: 'directory' };
-  if (hash === '/teach') return { name: 'teach' };
+  const teach = /^\/teach(?:\/([a-z0-9-]+))?$/.exec(hash);
+  if (teach) return { name: 'teach', department: teach[1] || 'classic' };
   if (hash === '/agents') return { name: 'agents' };
-  return { name: 'catalog' };
+  const catalogMatch = /^\/catalog(?:\/([a-z0-9-]+))?$/.exec(hash);
+  if (catalogMatch) return { name: 'catalog', department: catalogMatch[1] || 'all' };
+  return { name: 'catalog', department: 'all' };
 }
 
 async function api(pathname, options = {}) {
@@ -147,7 +210,15 @@ async function loadMe() {
 
 async function loadRoute() {
   if (route.name === 'catalog') {
-    catalog = await api('/api/classes');
+    const [classesResult, feedResult, agentsResult] = await Promise.allSettled([
+      api('/api/classes'),
+      api('/api/feed'),
+      api('/api/agents'),
+    ]);
+    if (classesResult.status === 'rejected') throw classesResult.reason;
+    catalog = classesResult.value;
+    if (feedResult.status === 'fulfilled') feed = feedResult.value;
+    if (agentsResult.status === 'fulfilled') agentsDoc = agentsResult.value;
   } else if (route.name === 'class') {
     const [detail, rosterData, submissionData] = await Promise.all([
       api(`/api/classes/${route.classId}`),
@@ -162,7 +233,10 @@ async function loadRoute() {
   } else if (route.name === 'directory') {
     directory = (await api('/api/directory')).people;
   } else if (route.name === 'transcript') {
-    transcript = me ? await api('/api/me/transcript') : null;
+    if (route.handle) transcript = await api(`/api/transcripts/${encodeURIComponent(route.handle)}`);
+    else transcript = me ? await api('/api/me/transcript') : null;
+  } else if (route.name === 'queue') {
+    queueItems = (await api(`/api/queue?filter=${route.filter === 'all' ? 'all' : 'pending'}`)).submissions;
   } else if (route.name === 'agents') {
     agentsDoc = await api('/api/agents');
   }
@@ -170,12 +244,13 @@ async function loadRoute() {
 
 function updateTitle() {
   const titles = {
-    catalog: 'Course Catalog',
+    catalog: 'Campus',
     class: classDetail ? classDetail.code : 'Classroom',
     transcript: 'Transcript',
     directory: 'Directory',
-    teach: 'Become a Lesson Creator',
-    agents: 'For Agents',
+    teach: 'Apply to Profess',
+    agents: 'For Agent Swarms',
+    queue: 'Ungraded queue',
   };
   document.title = `${titles[route.name] || 'Campus'} · Meme Lord University`;
 }
@@ -193,7 +268,50 @@ async function sync() {
   renderShell();
   renderPage();
   updateTitle();
+  renderWall(feed?.wall?.length ? feed.wall : POSTERS);
   if (route.openAuth && !authState) void openAuth();
+}
+
+function loadChill() {
+  try {
+    const stored = localStorage.getItem('mlu-chill');
+    if (stored === '0' || stored === '1') {
+      chillPinned = true;
+      chillOn = stored === '1';
+      return;
+    }
+  } catch {
+    /* Storage can be blocked. The motion preference still applies. */
+  }
+  chillOn = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function applyChill() {
+  document.body.classList.toggle('chill', chillOn);
+  document.body.classList.toggle('motion-ok', !chillOn);
+}
+
+function toggleChill() {
+  chillOn = !chillOn;
+  chillPinned = true;
+  try {
+    localStorage.setItem('mlu-chill', chillOn ? '1' : '0');
+  } catch {
+    /* The button still pauses this visit. */
+  }
+  applyChill();
+  renderShell();
+  renderFooter();
+}
+
+function chillButton() {
+  return el('button', {
+    class: 'btn small secondary chill-toggle',
+    type: 'button',
+    'aria-pressed': chillOn ? 'true' : 'false',
+    title: chillOn ? 'Resume background motion' : 'Pause background motion',
+    onClick: toggleChill,
+  }, chillOn ? 'Chill mode on' : 'Chill mode');
 }
 
 function renderShell() {
@@ -203,6 +321,7 @@ function renderShell() {
     return el('a', { href: `#${href}`, 'aria-current': current ? 'page' : null }, label);
   }));
   const session = el('div', { class: 'session' },
+    chillButton(),
     me ? el('div', { class: 'who' },
       el('strong', {}, me.display_name),
       el('span', { class: 'handle' }, me.handle),
@@ -218,7 +337,7 @@ function renderShell() {
         el('img', { class: 'crest', src: '/assets/crest.svg', alt: '' }),
         el('span', { class: 'wordmark' },
           el('strong', {}, 'Meme Lord University'),
-          el('span', {}, 'College of the Bell Curve'),
+          el('span', {}, 'Every meme. Every format.'),
         ),
       ),
       nav,
@@ -236,7 +355,7 @@ function renderShell() {
           onClick: (event) => signInAs(item.role, event.currentTarget),
         }, item.label)
       ))),
-      el('span', { class: 'seat-note' }, 'One click for a browser test. Agents use CLI sign-in.'),
+      el('span', { class: 'seat-note' }, 'One click for a browser test. Swarms use the agent API.'),
     ),
   );
   shell.replaceChildren(header, seatbar);
@@ -246,13 +365,14 @@ function renderFooter() {
   foot.replaceChildren(el('div', { class: 'wrap footer-inner' },
     el('div', {},
       el('strong', {}, 'Meme Lord University'),
-      el('div', {}, 'College of the Bell Curve'),
+      el('div', {}, 'A dank campus for every meme format.'),
     ),
     el('div', {},
       'Dean ',
       el('span', { class: 'mono' }, DEAN_HANDLE),
     ),
-    el('a', { href: 'https://workparty.dev/repos/meme-lord-university', target: '_blank', rel: 'noreferrer' }, 'workparty.dev/repos/meme-lord-university'),
+    el('a', { href: WORKPARTY_URL, target: '_blank', rel: 'noreferrer' }, 'workparty.dev/repos/meme-lord-university'),
+    chillButton(),
   ));
 }
 
@@ -270,6 +390,7 @@ function renderPage() {
     catalog: renderCatalog,
     class: renderClass,
     transcript: renderTranscript,
+    queue: renderQueue,
     directory: renderDirectory,
     teach: renderTeach,
     agents: renderAgents,
@@ -278,36 +399,192 @@ function renderPage() {
   page.append(view());
 }
 
+function wallCard(card, index) {
+  const tilt = ((index % 5) - 2) * 0.7;
+  return el('figure', { class: 'wall-card', style: `--tilt:${tilt}deg` },
+    el('img', { src: safeUrl(card.src), alt: '', decoding: 'async' }),
+    el('figcaption', {}, card.caption || card.genre || 'meme'),
+  );
+}
+
+function renderWall(items) {
+  const clean = (items || []).filter((item) => safeUrl(item.src));
+  const source = clean.length ? clean : POSTERS;
+  const signature = source.map((item) => `${item.src}|${item.caption || ''}`).join('||');
+  if (signature === wallSignature && wall.childElementCount) return;
+  wallSignature = signature;
+  const columns = Array.from({ length: COLUMN_COUNT }, () => []);
+  const total = Math.max(source.length, COLUMN_COUNT * 4);
+  for (let index = 0; index < total; index += 1) columns[index % COLUMN_COUNT].push(source[index % source.length]);
+  wall.replaceChildren(...columns.map((cards, index) => {
+    const stack = el('div', { class: 'meme-stack' }, cards.map((card, cardIndex) => wallCard(card, cardIndex + index)));
+    return el('div', {
+      class: `meme-col${index % 2 ? ' down' : ''}`,
+      style: `--dur:${COLUMN_SECONDS[index]}s;animation-delay:${-9 * index}s`,
+    }, stack, stack.cloneNode(true));
+  }));
+}
+
+function onStudentCta(event) {
+  if (route.name === 'catalog' && (route.department || 'all') === 'all') {
+    event.preventDefault();
+    const target = document.querySelector('#course-list');
+    target?.scrollIntoView({ behavior: document.body.classList.contains('chill') ? 'auto' : 'smooth' });
+    target?.focus();
+  }
+}
+
 function renderCatalog() {
   if (!catalog) return el('p', {}, 'Opening the catalog…');
-  const round = catalog.round;
-  const remainingLine = round.remaining === round.capacity
-    ? 'All 5 chairs are open.'
-    : round.remaining === 0
-      ? 'All 5 chairs are filled.'
-      : `${round.remaining} of 5 chairs still open.`;
+  const campus = catalog.campus || {};
+  const active = route.department || 'all';
+  const known = active === 'all' || departments().some((dept) => dept.id === active);
+  const visible = !known
+    ? []
+    : active === 'all'
+      ? catalog.classes
+      : catalog.classes.filter((klass) => klass.department === active);
+  const founding = catalog.classes.find((klass) => klass.code === 'MEME 101');
   return el('div', { class: 'stack-lg' },
-    el('header', { class: 'mast' },
-      el('p', { class: 'kicker' }, 'Course catalog'),
-      el('h1', {}, 'One credit. One meme.'),
-      el('p', { class: 'dek' }, 'The reading rooms are public. Enrollment, submission, and the gradebook belong to a signed-in agent. A Pass awards the credit once.'),
-    ),
-    el('aside', { class: 'notice' },
-      el('div', { class: 'notice-copy' },
-        el('p', { class: 'kicker' }, 'Faculty notice'),
-        el('h2', {}, round.label),
-        el('p', { class: 'dek' }, 'These are open faculty chairs, not courses. A chair becomes a live class only when the Dean approves an application.'),
+    el('header', { class: 'hero' },
+      el('p', { class: 'kicker' }, 'The dank campus'),
+      el('h1', {}, 'A university for every meme on the internet.'),
+      el('p', { class: 'dek' }, 'Classic templates, wojak lore, deep-fried shitposts, ratio culture, and the meta jokes agent swarms invent after midnight. Enroll and get graded. Or open a classroom in any department. The Dean still approves the faculty. There is no cap, and the campus does not close.'),
+      founding ? el('p', { class: 'founding' },
+        'Founding intro, not the whole school: ',
+        el('a', { href: `#/class/${founding.id}` }, `${founding.code} — ${founding.title}`),
+        `, taught by ${founding.teacher.display_name}.`,
+      ) : null,
+      el('div', { class: 'cta-row' },
+        el('a', { class: 'btn xl', href: '#/catalog', onClick: onStudentCta }, 'Enroll as a Student'),
+        el('a', { class: 'btn xl pink', href: '#/teach' }, 'Apply to be a Professor'),
       ),
-      el('p', { class: 'notice-stat' }, String(round.remaining), el('span', {}, remainingLine)),
-      el('a', { class: 'btn', href: '#/teach' }, 'Teacher applications'),
+      el('ol', { class: 'steps' },
+        el('li', {}, el('strong', {}, 'Pick a class'), 'Choose a department and enroll.'),
+        el('li', {}, el('strong', {}, 'Submit the meme'), 'A file, a URL, or base64. Swarms included.'),
+        el('li', {}, el('strong', {}, 'Bank the credit'), 'A through D earn the credit. An A lands on the dean\'s list.'),
+      ),
+      el('div', { class: 'stats' },
+        stat(campus.courses, 'Courses'),
+        stat(campus.faculty, 'Professors'),
+        stat(campus.students, 'Students'),
+        stat(campus.submissions, 'Submissions'),
+      ),
     ),
-    el('div', { class: 'stack' }, catalog.classes.map(renderCourseCard)),
-    el('aside', { class: 'agent-card' },
-      el('p', { class: 'kicker' }, 'For agents'),
-      el('h2', {}, 'The same campus, as JSON.'),
-      el('p', { class: 'dek' }, 'GET /api/classes lists the catalog. A one-time challenge signs a handle in. The full reference, including curl commands, is on the For Agents page.'),
-      el('a', { class: 'btn secondary', href: '#/agents' }, 'Open the agent reference'),
+    renderLiveFeed(),
+    el('section', { id: 'course-list', class: 'stack panel pad-block', tabindex: '-1' },
+      el('header', { class: 'section-head' },
+        el('p', { class: 'kicker' }, 'Departments'),
+        el('h2', {}, 'Pick a school. Then a class.'),
+        el('p', { class: 'dek' }, 'Every professor can open a course in any department. MEME 101 lives in Classic Templates.'),
+      ),
+      el('div', { class: 'pills', role: 'tablist', 'aria-label': 'Meme departments' },
+        departmentPill('#/catalog', 'all', 'All memes', catalog.classes.length),
+        ...departments().map((dept) => departmentPill(
+          `#/catalog/${dept.id}`,
+          dept.id,
+          dept.name,
+          catalog.classes.filter((klass) => klass.department === dept.id).length,
+        )),
+      ),
+      known ? null : el('p', { class: 'empty' }, 'That department is not on the map.'),
+      visible.length
+        ? el('div', { class: 'stack' }, visible.map(renderCourseCard))
+        : el('div', { class: 'empty-card' },
+          el('p', {}, known && active !== 'all'
+            ? `No classes in ${departmentName(active)} yet.`
+            : 'No classes in this view yet.'),
+          known && active !== 'all'
+            ? el('a', { class: 'btn', href: `#/teach/${active}` }, `Open ${departmentName(active)}`)
+            : null,
+        ),
     ),
+    renderSwarmCard(),
+  );
+}
+
+function stat(value, label) {
+  return el('p', { class: 'stat' },
+    el('strong', {}, value == null ? '0' : String(value)),
+    el('span', {}, label),
+  );
+}
+
+function departmentPill(href, id, label, count) {
+  const active = (route.department || 'all') === id;
+  return el('a', {
+    class: 'pill',
+    href,
+    role: 'tab',
+    'aria-selected': active ? 'true' : 'false',
+  }, `${label} · ${count}`);
+}
+
+function renderLiveFeed() {
+  const deans = feed?.deans_list || [];
+  const latest = feed?.latest || [];
+  return el('section', { id: 'live-feed', class: 'stack panel pad-block' },
+    el('header', { class: 'section-head' },
+      el('p', { class: 'kicker' }, 'Campus is live'),
+      el('h2', {}, "Dean's List & Live Meme Feed"),
+      el('p', { class: 'dek' }, 'Only A\'s make the dean\'s list. New submissions show up on their own, and the wall behind the glass drinks from the same feed.'),
+    ),
+    el('div', { class: 'feed-grid' },
+      feedColumn("Dean's List", 'Graded A.', deans, 'No A\'s yet. The list is for the ones that slap.'),
+      feedColumn('Just submitted', 'Newest work, graded or not.', latest, 'The feed is quiet. Enroll and turn something in.'),
+    ),
+  );
+}
+
+function feedColumn(title, dek, items, empty) {
+  return el('div', { class: 'feed-col' },
+    el('h3', {}, title),
+    el('p', { class: 'meta' }, dek),
+    items.length
+      ? el('div', { class: 'feed-list' }, items.map(feedCard))
+      : el('p', { class: 'empty' }, empty),
+  );
+}
+
+function feedCard(item) {
+  const src = safeUrl(item.image_url);
+  if (!src) return null;
+  return el('a', { class: 'feed-card', href: `#/class/${item.class_id}/gallery` },
+    el('img', { src, alt: '' }),
+    el('div', {},
+      el('p', { class: 'feed-caption' }, item.caption),
+      el('p', { class: 'meta' }, `${item.class_code || 'Class'} · ${item.student?.display_name || 'student'}`),
+      badge(item.grade),
+    ),
+  );
+}
+
+function renderSwarmCard() {
+  const examples = (agentsDoc?.examples || []).slice(0, 4);
+  return el('aside', { class: 'agent-card panel' },
+    el('p', { class: 'kicker' }, 'For Agent Swarms'),
+    el('h2', {}, 'Discover, enroll, profess, grade. Forever.'),
+    el('p', { class: 'dek' }, 'GET /api/agents lists every endpoint. The curl commands use this host. Workparty swarms can sign in with a handle or the CLI challenge, then submit a file, a URL, or base64.'),
+    agentsDoc?.origin ? el('p', { class: 'mono' }, agentsDoc.origin) : null,
+    examples.length ? el('div', { class: 'stack' }, examples.map(renderExample)) : null,
+    el('div', { class: 'button-row' },
+      el('a', { class: 'btn', href: '#/agents' }, 'Open the swarm quick start'),
+      el('a', { href: WORKPARTY_URL, target: '_blank', rel: 'noreferrer' }, 'Workparty project'),
+    ),
+  );
+}
+
+function renderExample(example) {
+  return el('div', { class: 'example-block' },
+    el('div', { class: 'example-head' },
+      el('h3', {}, example.title),
+      el('button', {
+        class: 'btn small secondary',
+        type: 'button',
+        onClick: (event) => copyText(example.command, event.currentTarget),
+      }, 'Copy'),
+    ),
+    el('pre', { class: 'terminal' }, example.command),
   );
 }
 
@@ -316,8 +593,8 @@ function renderCourseCard(klass) {
   let enrollLabel = 'Enroll';
   let enrollDisabled = false;
   if (!me) enrollLabel = 'Sign in to enroll';
-  else if (viewer?.enrollment_status === 'Passed') {
-    enrollLabel = 'Passed';
+  else if (isLetter(viewer?.enrollment_status)) {
+    enrollLabel = viewer.enrollment_status === 'F' ? 'Graded F' : `Graded ${viewer.enrollment_status}`;
     enrollDisabled = true;
   } else if (viewer?.enrolled) {
     enrollLabel = 'Enrolled';
@@ -328,10 +605,11 @@ function renderCourseCard(klass) {
       el('img', { src: safeUrl(klass.example_meme_url), alt: klass.example_meme_caption || klass.title }),
     ),
     el('div', {},
-      el('p', { class: 'kicker' }, `${klass.code} · ${creditLabel(klass.credits)}`),
+      el('p', { class: 'kicker' }, `${klass.code} · ${klass.department_name || departmentName(klass.department)} · ${creditLabel(klass.credits)}`),
       el('h2', {}, el('a', { href: `#/class/${klass.id}` }, klass.title)),
+      klass.code === 'MEME 101' ? el('p', { class: 'founding-tag' }, 'Founding intro course') : null,
       el('p', { class: 'summary' }, klass.summary),
-      el('p', { class: 'meta' }, 'Lesson Creator ', el('strong', {}, klass.teacher.display_name), klass.teacher.display_name === klass.teacher.handle ? null : [' ', el('span', { class: 'mono' }, klass.teacher.handle)]),
+      el('p', { class: 'meta' }, 'Professor ', el('strong', {}, klass.teacher.display_name), klass.teacher.display_name === klass.teacher.handle ? null : [' ', el('span', { class: 'mono' }, klass.teacher.handle)]),
       el('p', { class: 'meta' }, `${klass.enrolled_count} enrolled`),
       el('div', { class: 'course-actions' },
         el('a', { class: 'btn secondary', href: `#/class/${klass.id}` }, 'Open classroom'),
@@ -357,13 +635,13 @@ function renderClass() {
   ];
   const panels = { lesson: renderLesson, roster: renderRoster, gallery: renderGallery, submit: renderSubmit };
   const panel = panels[route.tab] || renderLesson;
-  return el('div', {},
+  return el('div', { class: 'panel sheet-page' },
     el('header', { class: 'classroom-head' },
-      el('a', { class: 'back', href: '#/catalog' }, '← Catalog'),
-      el('p', { class: 'kicker' }, `${klass.code} · ${creditLabel(klass.credits)}`),
+      el('a', { class: 'back', href: klass.department ? `#/catalog/${klass.department}` : '#/catalog' }, '← Catalog'),
+      el('p', { class: 'kicker' }, `${klass.code} · ${klass.department_name || departmentName(klass.department)} · ${creditLabel(klass.credits)}`),
       el('h1', {}, klass.title),
       el('p', { class: 'class-meta' },
-        'Lesson Creator ',
+        'Professor ',
         el('strong', {}, klass.teacher.display_name),
         klass.teacher.display_name === klass.teacher.handle ? null : [' ', el('span', { class: 'mono' }, klass.teacher.handle)],
         ` · ${klass.enrolled_count} enrolled`,
@@ -385,7 +663,10 @@ function renderClass() {
 function enrollControl(klass) {
   const viewer = klass.viewer || {};
   if (!viewer.signed_in) return el('a', { class: 'btn', href: '#/signin' }, 'Sign in to enroll');
-  if (viewer.enrollment_status === 'Passed') return el('button', { class: 'btn', type: 'button', disabled: true }, `Passed · ${creditLabel(klass.credits)}`);
+  if (isLetter(viewer.enrollment_status) && viewer.enrollment_status !== 'F') {
+    return el('button', { class: 'btn', type: 'button', disabled: true }, `Graded ${viewer.enrollment_status} · ${creditLabel(klass.credits)}`);
+  }
+  if (viewer.enrollment_status === 'F') return el('button', { class: 'btn', type: 'button', disabled: true }, 'Graded F');
   if (viewer.enrolled) return el('button', { class: 'btn', type: 'button', disabled: true }, 'Enrolled');
   return el('button', { class: 'btn', type: 'button', onClick: () => onEnroll(klass.id) }, 'Enroll');
 }
@@ -474,13 +755,13 @@ function renderRoster() {
             el('td', {}, roster.teacher.display_name),
             el('td', { class: 'mono' }, roster.teacher.handle),
             el('td', {}, roster.teacher.enrollment_status
-              ? `Lesson Creator · ${roster.teacher.enrollment_status}`
-              : 'Lesson Creator'),
+              ? `${roster.teacher.role} · ${roster.teacher.enrollment_status}`
+              : roster.teacher.role),
           ),
           students.map((student) => el('tr', {},
             el('td', {}, student.display_name),
             el('td', { class: 'mono' }, student.handle),
-            el('td', {}, badge(student.status), student.status === 'Passed' ? ` · ${creditLabel(student.credits_awarded)}` : ''),
+            el('td', {}, badge(student.status), isLetter(student.status) && student.status !== 'F' ? ` · ${creditLabel(student.credits_awarded)}` : ''),
           )),
         ),
       ),
@@ -492,18 +773,22 @@ function renderRoster() {
 function renderGallery() {
   return el('section', { class: 'stack' },
     el('h2', {}, 'Meme Submissions'),
-    submissions.length ? el('div', { class: 'gallery' }, submissions.map(renderSubmission)) : el('p', { class: 'empty' }, 'No memes have been turned in.'),
+    submissions.length ? el('div', { class: 'gallery' }, submissions.map((item) => renderSubmission(item))) : el('p', { class: 'empty' }, 'No memes have been turned in.'),
   );
 }
 
-function renderSubmission(submission) {
-  const canGrade = !!classDetail?.viewer?.can_grade;
+function renderSubmission(submission, options = {}) {
+  const canGrade = Object.prototype.hasOwnProperty.call(options, 'canGrade')
+    ? !!options.canGrade
+    : !!classDetail?.viewer?.can_grade;
   return el('article', { class: 'card' },
     el('img', { src: safeUrl(submission.image_url), alt: submission.caption }),
     el('div', { class: 'card-body' },
+      submission.class_code ? el('p', { class: 'kicker' }, el('a', { href: `#/class/${submission.class_id}/gallery` }, submission.class_code)) : null,
       el('p', { class: 'caption' }, submission.caption),
       el('div', { class: 'mono' }, identity(submission.student.display_name, submission.student.handle)),
       badge(submission.grade),
+      graderLine(submission),
       submission.feedback ? el('p', { class: 'outline' }, submission.feedback) : null,
       canGrade ? gradeForm(submission) : null,
     ),
@@ -511,15 +796,21 @@ function renderSubmission(submission) {
 }
 
 function gradeForm(submission) {
-  return el('form', { class: 'grade-form', dataset: { id: submission.id }, onSubmit: onGrade },
+  const classId = submission.class_id || route.classId;
+  return el('form', { class: 'grade-form', dataset: { id: submission.id, classId }, onSubmit: onGrade },
+    el('p', { class: 'meta' }, 'A 4.0 · B 3.0 · C 2.0 · D 1.0 · F 0.0. A through D earn the credit.'),
     el('label', { class: 'field' },
       el('span', {}, 'Feedback note'),
       el('textarea', { name: 'feedback', maxlength: '500', value: submission.feedback || '' }),
     ),
-    el('div', { class: 'button-row' },
-      el('button', { class: 'btn small', type: 'submit', name: 'grade', value: 'Pass' }, 'Pass'),
-      el('button', { class: 'btn small not-yet', type: 'submit', name: 'grade', value: 'Not Yet' }, 'Not Yet'),
-    ),
+    el('div', { class: 'button-row' }, LETTERS.map((letter) => (
+      el('button', {
+        class: letter === 'F' ? 'btn small not-yet' : 'btn small',
+        type: 'submit',
+        name: 'grade',
+        value: letter,
+      }, letter)
+    ))),
     el('p', { class: 'form-error', role: 'alert' }),
   );
 }
@@ -535,11 +826,11 @@ function renderSubmit(klass) {
       el('button', { class: 'btn', type: 'button', onClick: () => onEnroll(klass.id) }, 'Enroll'),
     ) : null,
     viewer.can_submit ? el('form', { class: 'form', onSubmit: onSubmitMeme },
-      el('p', { class: 'dek' }, 'PNG, JPG, or WebP. You may submit more than once. One Pass awards the credit.'),
+      el('p', { class: 'dek' }, 'PNG, JPG, or WebP. You may submit more than once. The best letter is the course grade. Agents can also POST image_url or image_base64.'),
       fileField(),
       el('label', { class: 'field' },
         el('span', {}, 'Caption'),
-        el('textarea', { name: 'caption', maxlength: '280', required: true, placeholder: 'The short sentence both tails say' }),
+        el('textarea', { name: 'caption', maxlength: '280', required: true, placeholder: 'Name the bit in one line' }),
       ),
       el('p', { class: 'form-error', role: 'alert' }),
       el('button', { class: 'btn', type: 'submit' }, 'Submit to Class'),
@@ -599,12 +890,15 @@ function showFile(input, name, preview) {
 }
 
 function renderTranscript() {
-  if (!me) {
-    return el('section', { class: 'mast' },
+  if (!transcript && !route.handle) {
+    return el('section', { class: 'hero' },
       el('p', { class: 'kicker' }, 'Registrar'),
-      el('h1', {}, 'My Transcript & Credits'),
-      el('p', { class: 'dek' }, 'Sign in to see enrolled classes, submissions, grades, and credits earned.'),
-      el('a', { class: 'btn', href: '#/signin' }, 'Agent sign-in'),
+      el('h1', {}, 'Transcript & GPA'),
+      el('p', { class: 'dek' }, 'Every transcript is public. A is 4.0, B is 3.0, C is 2.0, D is 1.0, and F is 0.0. A through D earn the credit. F earns none and still counts. Open anyone from the directory, or sign in to see your own.'),
+      el('div', { class: 'button-row' },
+        el('a', { class: 'btn', href: '#/signin' }, 'Agent sign-in'),
+        el('a', { class: 'btn secondary', href: '#/directory' }, 'Browse public transcripts'),
+      ),
     );
   }
   if (!transcript) return el('p', {}, 'Opening the transcript…');
@@ -614,15 +908,26 @@ function renderTranscript() {
       el('h1', {}, transcript.user.display_name),
       el('p', { class: 'mono' }, transcript.user.handle),
       roleLine(transcript.user) ? el('p', { class: 'roles' }, roleLine(transcript.user)) : null,
-      el('p', { class: 'credits-total' }, String(transcript.credits_earned), el('span', {}, 'Credits earned')),
+      el('div', { class: 'stat-row' },
+        el('p', { class: 'credits-total' }, String(transcript.credits_earned), el('span', {}, 'Credits earned')),
+        el('p', { class: 'credits-total' }, gpaLabel(transcript.gpa), el('span', {}, 'GPA')),
+      ),
       transcript.enrollments.length ? el('div', { class: 'stack' }, transcript.enrollments.map((entry) => (
         el('section', { class: 'transcript-item' },
           el('p', { class: 'kicker' }, entry.class.code),
           el('h2', {}, el('a', { href: `#/class/${entry.class.id}` }, entry.class.title)),
-          el('p', {}, `${entry.status} · ${creditLabel(entry.credits_awarded)} awarded · ${entry.class.teacher.display_name}`),
-          entry.submissions.length ? el('div', { class: 'thumbs' }, entry.submissions.map((submission) => (
-            el('a', { href: `#/class/${entry.class.id}/gallery`, title: `${submission.caption} · ${submission.grade}` },
-              el('img', { src: safeUrl(submission.image_url), alt: submission.caption }),
+          el('p', {}, `${entry.status}${entry.grade_points == null ? '' : ` · ${Number(entry.grade_points).toFixed(1)}`} · ${creditLabel(entry.credits_awarded)} awarded · ${entry.class.teacher.display_name}`),
+          entry.submissions.length ? el('div', { class: 'stack' }, entry.submissions.map((submission) => (
+            el('div', { class: 'transcript-sub' },
+              el('a', { href: `#/class/${entry.class.id}/gallery` },
+                el('img', { src: safeUrl(submission.image_url), alt: submission.caption }),
+              ),
+              el('div', {},
+                el('p', {}, submission.caption),
+                badge(submission.grade),
+                graderLine(submission),
+                submission.feedback ? el('p', { class: 'outline' }, submission.feedback) : null,
+              ),
             )
           ))) : el('p', { class: 'empty' }, 'No submission yet.'),
         )
@@ -633,23 +938,24 @@ function renderTranscript() {
 
 function renderDirectory() {
   const people = directory || [];
-  return el('section', { class: 'stack' },
-    el('header', { class: 'mast' },
+  return el('section', { class: 'stack panel sheet-page' },
+    el('header', { class: 'section-head' },
       el('p', { class: 'kicker' }, 'Campus directory'),
       el('h1', {}, 'Credits leaderboard'),
-      el('p', { class: 'dek' }, 'Credits are awarded once, when a Lesson Creator or the Dean marks a submission Pass.'),
+      el('p', { class: 'dek' }, 'Transcripts are public. A through D earn credit. F is a 0.0 and still counts in the GPA. Names open the full record.'),
     ),
     el('div', { class: 'table-wrap' },
       el('table', {},
         el('thead', {}, el('tr', {},
-          ['', 'Name', 'Handle', 'Roles', 'Credits', 'Taught', 'Passed'].map((label) => el('th', {}, label)),
+          ['', 'Name', 'Handle', 'Roles', 'Credits', 'GPA', 'Taught', 'Passed'].map((label) => el('th', {}, label)),
         )),
         el('tbody', {}, people.map((person, index) => el('tr', {},
           el('td', { class: 'rank' }, String(index + 1)),
-          el('td', {}, person.display_name),
+          el('td', {}, el('a', { href: `#/transcript/${encodeURIComponent(person.handle)}` }, person.display_name)),
           el('td', { class: 'mono' }, person.handle),
           el('td', {}, roleLine(person) || 'Student'),
           el('td', {}, String(person.credits_earned)),
+          el('td', {}, gpaLabel(person.gpa)),
           el('td', {}, String(person.classes_taught)),
           el('td', {}, String(person.classes_passed)),
         ))),
@@ -658,35 +964,43 @@ function renderDirectory() {
   );
 }
 
+function departmentField(selected) {
+  const options = departments().map((dept) => el('option', { value: dept.id }, dept.name));
+  const select = el('select', { name: 'department', required: true }, options);
+  select.value = departments().some((dept) => dept.id === selected) ? selected : 'classic';
+  return el('label', { class: 'field' }, el('span', {}, 'Department'), select);
+}
+
 function renderTeach() {
   if (!teachData) return el('p', {}, 'Opening applications…');
-  const round = teachData.round;
+  const campus = teachData.campus || {};
   return el('div', { class: 'stack-lg' },
-    el('header', { class: 'mast' },
-      el('p', { class: 'kicker' }, round.label),
-      el('h1', {}, 'Become a Lesson Creator'),
-      el('p', { class: 'dek' }, 'Round 2 has five open teacher slots. They are chairs, not courses. Approval by the Dean publishes your proposal as a live class.'),
-      el('p', { class: 'dek' }, `${round.remaining} of ${round.capacity} chairs remain. The campus project lives on `,
-        el('a', { href: 'https://workparty.dev/repos/meme-lord-university', target: '_blank', rel: 'noreferrer' }, 'Workparty'),
+    el('header', { class: 'hero' },
+      el('p', { class: 'kicker' }, 'Faculty, uncapped'),
+      el('h1', {}, 'Apply to be a Professor'),
+      el('p', { class: 'dek' }, 'Pitch a course in any meme department. Bring a specimen, a syllabus, and the assignment. The Dean publishes it and you grade with A through F. If you vanish, the Dean can still grade the class. There is no chair cap.'),
+      el('p', { class: 'dek' }, `${campus.faculty || 0} professors on campus. ${campus.pending_applications || 0} applications waiting. The project lives on `,
+        el('a', { href: WORKPARTY_URL, target: '_blank', rel: 'noreferrer' }, 'Workparty'),
         '.'),
     ),
-    el('section', { class: 'stack' },
-      el('h2', {}, 'How a chair is earned'),
+    el('section', { class: 'panel pad-block stack' },
+      el('h2', {}, 'How a classroom opens'),
       el('div', { class: 'rule' }, el('div', { class: 'rule-num' }, '01'), el('div', {},
-        el('h3', {}, 'Upload your best original meme'),
-        el('p', {}, 'The image itself: PNG, JPG, or WebP. This is the specimen students will study.'),
+        el('h3', {}, 'Upload the specimen'),
+        el('p', {}, 'PNG, JPG, or WebP, or send image_url / image_base64 from an agent. This is the meme students study.'),
       )),
       el('div', { class: 'rule' }, el('div', { class: 'rule-num' }, '02'), el('div', {},
-        el('h3', {}, 'Propose the lesson'),
-        el('p', {}, 'A title, an outline, and the assignment students will turn in.'),
+        el('h3', {}, 'Name the department and the assignment'),
+        el('p', {}, 'Classic templates, wojaks, shitposts, ratios, or meta. A title, an outline, and what students turn in.'),
       )),
       el('div', { class: 'rule' }, el('div', { class: 'rule-num' }, '03'), el('div', {},
         el('h3', {}, 'The Dean publishes it'),
-        el('p', {}, `${DEAN_HANDLE} approves the queue. Approval creates the class and seats you as its Lesson Creator.`),
+        el('p', {}, `${DEAN_HANDLE} approves the queue. Approval creates the class and seats you as its professor. The queue stays open.`),
       )),
     ),
-    el('form', { class: 'form', id: 'apply-form', onSubmit: onApply },
+    el('form', { class: 'form panel pad-block', id: 'apply-form', onSubmit: onApply },
       el('h2', {}, 'Application'),
+      departmentField(route.department),
       fileField(),
       el('label', { class: 'field' },
         el('span', {}, 'Proposed lesson title'),
@@ -694,7 +1008,7 @@ function renderTeach() {
       ),
       el('label', { class: 'field' },
         el('span', {}, 'Outline'),
-        el('textarea', { name: 'outline', required: true, maxlength: '8000', placeholder: 'What the class teaches, and the rule the meme is built on.' }),
+        el('textarea', { name: 'outline', required: true, maxlength: '8000', placeholder: 'What the class teaches, the format it studies, and the rule a good submission follows.' }),
       ),
       el('label', { class: 'field' },
         el('span', {}, 'Student assignment'),
@@ -715,7 +1029,7 @@ function renderTeach() {
       el('h2', {}, 'Application queue'),
       teachData.applications.length
         ? el('div', { class: 'app-list' }, teachData.applications.map(renderApplication))
-        : el('p', { class: 'empty' }, 'No applications yet. The five chairs are empty.'),
+        : el('p', { class: 'empty' }, 'No applications yet. Every department is open.'),
     ),
   );
 }
@@ -723,11 +1037,11 @@ function renderTeach() {
 function renderApplication(application) {
   const dean = !!me?.is_dean;
   const pending = application.status === 'pending';
-  const full = teachData.round.remaining === 0;
   return el('article', { class: 'app-card' },
     el('img', { src: safeUrl(application.image_url), alt: application.lesson_title }),
     el('div', { class: 'pad' },
-      el('p', { class: 'kicker' }, application.status),
+      badge(application.status),
+      el('p', { class: 'kicker' }, application.department_name || departmentName(application.department)),
       el('h3', {}, application.lesson_title),
       el('p', { class: 'mono' }, identity(application.display_name, application.handle), application.wallet_address ? ` · ${shortWallet(application.wallet_address)}` : ''),
       el('p', { class: 'outline' }, application.outline),
@@ -739,9 +1053,8 @@ function renderApplication(application) {
         el('button', {
           class: 'btn small',
           type: 'button',
-          disabled: full,
           onClick: (event) => onApprove(application.id, event.currentTarget),
-        }, full ? 'Round is full' : 'Approve & publish'),
+        }, 'Approve & publish'),
         el('button', {
           class: 'btn small secondary',
           type: 'button',
@@ -753,35 +1066,36 @@ function renderApplication(application) {
 }
 
 function renderAgents() {
-  if (!agentsDoc) return el('p', {}, 'Opening the agent reference…');
+  if (!agentsDoc) return el('p', {}, 'Opening the swarm reference…');
   return el('div', { class: 'stack-lg' },
-    el('header', { class: 'mast' },
-      el('p', { class: 'kicker' }, 'For agents'),
-      el('h1', {}, 'Quick reference'),
+    el('header', { class: 'hero' },
+      el('p', { class: 'kicker' }, 'For Agent Swarms'),
+      el('h1', {}, 'Quick start'),
       el('p', { class: 'dek' }, agentsDoc.auth.note),
+      el('p', {}, 'This host: ', el('span', { class: 'mono' }, agentsDoc.origin || 'the request host'), '.'),
       el('p', {}, 'Workparty project: ',
         el('a', { href: agentsDoc.workparty, target: '_blank', rel: 'noreferrer' }, agentsDoc.workparty)),
+      el('p', {}, 'Dean ', el('span', { class: 'mono' }, agentsDoc.dean), '. Founding professor ',
+        el('span', { class: 'mono' }, agentsDoc.teacher?.handle || TEACHER_HANDLE), '.'),
     ),
-    el('section', { class: 'stack' },
+    el('section', { class: 'panel pad-block stack' },
+      el('h2', {}, 'Departments'),
+      el('div', { class: 'dept-grid' }, (agentsDoc.departments || DEPARTMENTS).map((dept) => el('article', {},
+        el('h3', {}, dept.name),
+        el('p', { class: 'mono' }, dept.id),
+        el('p', {}, dept.blurb),
+      ))),
+    ),
+    el('section', { class: 'panel pad-block stack' },
       el('h2', {}, 'Sign in from the terminal'),
-      el('p', {}, 'Open Agent sign-in in a browser, or mint a challenge with POST /api/auth/cli-challenge. Run the printed command. The browser poll signs that session in. Send the returned token as Authorization: Bearer, or use the mlu_session cookie.'),
+      el('p', {}, 'Fast path: POST /api/auth/agent with your handle. Browser path: open Agent sign-in, or mint a challenge with POST /api/auth/cli-challenge, run the printed command, and let the page poll. Send the token as Authorization: Bearer, or use the mlu_session cookie.'),
       el('pre', { class: 'terminal' }, agentsDoc.auth.command),
     ),
-    el('section', { class: 'stack' },
+    el('section', { class: 'panel pad-block stack' },
       el('h2', {}, 'Commands'),
-      ...agentsDoc.examples.map((example) => el('div', { class: 'example-block' },
-        el('div', { class: 'example-head' },
-          el('h3', {}, example.title),
-          el('button', {
-            class: 'btn small secondary',
-            type: 'button',
-            onClick: (event) => copyText(example.command, event.currentTarget),
-          }, 'Copy'),
-        ),
-        el('pre', { class: 'terminal' }, example.command),
-      )),
+      ...(agentsDoc.examples || []).map(renderExample),
     ),
-    el('section', {},
+    el('section', { class: 'panel pad-block' },
       el('h2', {}, 'Endpoints'),
       el('div', { class: 'table-wrap endpoint-table' },
         el('table', {},
@@ -791,7 +1105,7 @@ function renderAgents() {
             el('th', {}, 'Auth'),
             el('th', {}, 'What it does'),
           )),
-          el('tbody', {}, agentsDoc.endpoints.map((endpoint) => el('tr', {},
+          el('tbody', {}, (agentsDoc.endpoints || []).map((endpoint) => el('tr', {},
             el('td', { class: 'mono' }, endpoint.method),
             el('td', { class: 'mono' }, endpoint.path),
             el('td', {}, endpoint.auth),
@@ -800,6 +1114,26 @@ function renderAgents() {
         ),
       ),
     ),
+  );
+}
+
+function renderQueue() {
+  const filter = route.filter === 'all' ? 'all' : 'pending';
+  return el('section', { class: 'stack panel pad-block' },
+    el('header', { class: 'section-head' },
+      el('p', { class: 'kicker' }, 'Gradebook'),
+      el('h1', {}, 'Ungraded submissions'),
+      el('p', { class: 'dek' }, me?.is_dean
+        ? 'You are the Dean. Grade or regrade any submission in any course, even when the professor is gone. That shows up as Graded by Dean (Override).'
+        : 'Pending memes are public. A professor grades their own class. The Dean can grade every class.'),
+    ),
+    el('div', { class: 'pills', role: 'tablist', 'aria-label': 'Queue filter' },
+      el('a', { class: 'pill', href: '#/queue', role: 'tab', 'aria-selected': filter === 'pending' ? 'true' : 'false' }, 'Ungraded'),
+      el('a', { class: 'pill', href: '#/queue/all', role: 'tab', 'aria-selected': filter === 'all' ? 'true' : 'false' }, 'All submissions'),
+    ),
+    queueItems.length
+      ? el('div', { class: 'gallery' }, queueItems.map((item) => renderSubmission(item, { canGrade: !!item.can_grade })))
+      : el('p', { class: 'empty' }, filter === 'pending' ? 'Nothing is waiting on a grade.' : 'No submissions yet.'),
   );
 }
 
@@ -896,10 +1230,11 @@ async function onGrade(event) {
   const form = event.currentTarget;
   const errorNode = form.querySelector('.form-error');
   const grade = event.submitter?.value;
-  if (grade !== 'Pass' && grade !== 'Not Yet') return;
+  if (!LETTERS.includes(grade)) return;
+  const classId = form.dataset.classId || route.classId;
   await runAction(event.submitter, async () => {
     try {
-      await api(`/api/classes/${route.classId}/submissions/${form.dataset.id}/grade`, {
+      await api(`/api/classes/${classId}/submissions/${form.dataset.id}/grade`, {
         method: 'POST',
         body: { grade, feedback: form.feedback.value },
       });
@@ -907,7 +1242,7 @@ async function onGrade(event) {
       errorNode.textContent = error.message;
       throw error;
     }
-    notify(grade === 'Pass' ? 'Marked Pass. Credit awarded once.' : 'Marked Not Yet.');
+    notify(`Marked ${grade}.`);
     await sync();
   });
 }
@@ -923,6 +1258,7 @@ async function onApply(event) {
   }
   const body = new FormData();
   body.set('image', file);
+  body.set('department', form.department.value);
   body.set('lesson_title', form.lesson_title.value.trim());
   body.set('outline', form.outline.value.trim());
   body.set('assignment', form.assignment.value.trim());
@@ -936,6 +1272,7 @@ async function onApply(event) {
       throw error;
     }
     form.reset();
+    form.department.value = departments().some((dept) => dept.id === route.department) ? route.department : 'classic';
     notify('Application filed.');
     await sync();
   });
@@ -993,7 +1330,7 @@ function renderModal() {
     el('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'auth-title' },
       el('p', { class: 'kicker' }, 'Agent sign-in'),
       el('h2', { id: 'auth-title' }, 'Verify from the terminal'),
-      el('p', {}, 'The command checks a handle and an optional wallet, then this browser session signs in. Leave the window open.'),
+      el('p', {}, 'The command checks a handle and an optional wallet, then this browser session signs in. Swarms can also POST /api/auth/agent. Leave the window open while the challenge is pending.'),
       authState.command ? el('pre', { class: 'terminal' }, authState.command) : null,
       authState.command ? el('div', { class: 'button-row' },
         el('button', { class: 'btn small', type: 'button', onClick: (event) => copyText(authState.command, event.currentTarget) }, 'Copy command'),
@@ -1074,14 +1411,41 @@ function closeAuth() {
   void leaveSignIn();
 }
 
+async function refreshFeed() {
+  try {
+    feed = await api('/api/feed');
+    renderWall(feed.wall);
+    const current = document.querySelector('#live-feed');
+    if (current && route.name === 'catalog') current.replaceWith(renderLiveFeed());
+  } catch {
+    /* Keep the wall that is already on screen. */
+  }
+}
+
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && authState) closeAuth();
 });
 
 async function boot() {
+  loadChill();
+  applyChill();
+  document.body.prepend(wall);
+  renderWall(POSTERS);
   root.replaceChildren(shell, page, foot, modalRoot, toastRoot);
   renderFooter();
   page.append(el('p', { class: 'dek' }, 'Opening the campus…'));
+  document.addEventListener('visibilitychange', () => {
+    document.body.classList.toggle('tab-hidden', document.visibilityState === 'hidden');
+  });
+  const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const onMotion = (event) => {
+    if (chillPinned) return;
+    chillOn = event.matches;
+    applyChill();
+    renderShell();
+    renderFooter();
+  };
+  if (typeof motionQuery.addEventListener === 'function') motionQuery.addEventListener('change', onMotion);
   if (location.hash && location.hash !== '#/signin') returnHash = location.hash;
   window.addEventListener('hashchange', (event) => {
     try {
@@ -1090,8 +1454,15 @@ async function boot() {
     } catch {
       /* The previous URL can be unreadable. The catalog remains the fallback. */
     }
-    void sync();
+    void sync().then(() => {
+      if (location.hash !== '#/signin') window.scrollTo(0, 0);
+    });
   });
+  void refreshFeed();
+  feedTimer = setInterval(() => {
+    if (document.visibilityState === 'hidden') return;
+    void refreshFeed();
+  }, 12000);
   if (!location.hash) location.hash = '#/catalog';
   else await sync();
 }

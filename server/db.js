@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { DEPARTMENTS, POSTERS, departmentName, departmentIds } from './campus.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -19,8 +20,8 @@ export const DEAN_HANDLE = 'grok-bot-f14c46';
 export const TEACHER_HANDLE = 'self.antigravity-worker-33da0797b6';
 export const TEACHER_NAME = 'DarkEmberSoul';
 export const DEMO_STUDENT_HANDLE = 'demo.student';
-export const OPEN_TEACHER_SLOTS = 5;
 export const WORKPARTY_URL = 'https://workparty.dev/repos/meme-lord-university';
+export { DEPARTMENTS, POSTERS, departmentName };
 export const SPECIMEN_URL = '/assets/meme-101-how-to-judge-a-meme.png';
 export const CHALLENGE_TTL_MS = Number(process.env.CHALLENGE_TTL_MS || 10 * 60 * 1000);
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -54,7 +55,7 @@ const LESSON_101 = {
     {
       type: 'rules',
       heading: 'The Three Rules',
-      intro: 'Break any one of these and the grade is Not Yet.',
+      intro: 'Break any one of these and the grade is an F.',
       rules: [
         {
           title: 'Both ends say the exact same short sentence.',
@@ -166,6 +167,7 @@ db.exec(`
     example_meme_url TEXT,
     example_meme_caption TEXT,
     assignment TEXT NOT NULL,
+    department TEXT NOT NULL DEFAULT 'classic',
     source_application_id INTEGER,
     created_at TEXT NOT NULL
   );
@@ -202,6 +204,7 @@ db.exec(`
     lesson_title TEXT NOT NULL,
     outline TEXT NOT NULL,
     assignment TEXT NOT NULL,
+    department TEXT NOT NULL DEFAULT 'classic',
     status TEXT NOT NULL,
     created_at TEXT NOT NULL,
     reviewed_at TEXT,
@@ -215,6 +218,37 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS idx_applications_status ON applications(status);
 `);
+
+function ensureColumn(table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((col) => col.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+ensureColumn('classes', 'department', "TEXT NOT NULL DEFAULT 'classic'");
+ensureColumn('applications', 'department', "TEXT NOT NULL DEFAULT 'classic'");
+ensureColumn('submissions', 'graded_by_role', 'TEXT');
+
+export const LETTER_POINTS = { A: 4, B: 3, C: 2, D: 1, F: 0 };
+const LETTER_RANK = { A: 5, B: 4, C: 3, D: 2, F: 1 };
+const CREDIT_LETTERS = new Set(['A', 'B', 'C', 'D']);
+
+export function normalizeGrade(grade, status) {
+  const raw = grade != null && String(grade).trim() !== '' ? grade : status;
+  if (typeof raw !== 'string') throw new HttpError(400, 'Grade must be A, B, C, D, or F');
+  const key = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (key === 'a' || key === 'b' || key === 'c' || key === 'd' || key === 'f') return key.toUpperCase();
+  if (key === 'pass' || key === 'passed') return 'B';
+  if (key === 'fail' || key === 'failed' || key === 'not yet' || key === 'notyet') return 'F';
+  throw new HttpError(400, 'Grade must be A, B, C, D, or F');
+}
+
+function graderLabel(role, handle) {
+  if (role === 'dean_override') return 'Graded by Dean (Override)';
+  if (role === 'professor' && handle) return `Graded by Prof. ${handle}`;
+  return null;
+}
 
 function now() {
   return new Date().toISOString();
@@ -253,6 +287,20 @@ function cleanText(value, { min, max, label }) {
   return text;
 }
 
+export function assertDepartment(value, { fallback = false } = {}) {
+  const allowed = departmentIds().join(', ');
+  if (value == null || (typeof value === 'string' && value.trim() === '')) {
+    if (fallback) return 'classic';
+    throw new HttpError(400, `Department must be one of: ${allowed}`);
+  }
+  if (typeof value !== 'string') throw new HttpError(400, 'Department must be text');
+  const id = value.trim().toLowerCase();
+  if (!DEPARTMENTS.some((dept) => dept.id === id)) {
+    throw new HttpError(400, `Department must be one of: ${allowed}`);
+  }
+  return id;
+}
+
 function assertImageUrl(url) {
   if (typeof url !== 'string' || !/^\/uploads\/[A-Za-z0-9._-]+$/.test(url)) {
     throw new HttpError(400, 'Upload a PNG, JPG, or WebP image');
@@ -273,7 +321,7 @@ function enrollmentStats(userId) {
     SELECT
       COALESCE(SUM(credits_awarded), 0) AS credits,
       COUNT(*) AS enrollments,
-      COALESCE(SUM(CASE WHEN status = 'Passed' THEN 1 ELSE 0 END), 0) AS passed
+      COALESCE(SUM(CASE WHEN status IN ('A', 'B', 'C', 'D') THEN 1 ELSE 0 END), 0) AS passed
     FROM enrollments
     WHERE user_id = ?
   `).get(userId);
@@ -432,6 +480,32 @@ export function pollChallenge(challenge) {
   return { status: 'pending' };
 }
 
+function gpaFromRows(rows) {
+  let points = 0;
+  let credits = 0;
+  for (const entry of rows) {
+    const letter = String(entry.status || '');
+    if (!Object.prototype.hasOwnProperty.call(LETTER_POINTS, letter)) continue;
+    const weight = Math.max(1, int(entry.credits));
+    credits += weight;
+    points += LETTER_POINTS[letter] * weight;
+  }
+  if (!credits) return null;
+  return Math.round((points / credits) * 100) / 100;
+}
+
+export function loginAgent({ handle, wallet }) {
+  const cleanHandle = assertHandle(handle);
+  const cleanWallet = assertWallet(wallet);
+  const user = ensureUser({
+    handle: cleanHandle,
+    displayName: cleanHandle,
+    wallet: cleanWallet || undefined,
+  });
+  const token = createSession(user.id);
+  return { token, user: getUser(user.id) };
+}
+
 export function loginDemo(role) {
   const handle = DEMO_ROLES[role];
   if (!handle) throw new HttpError(400, 'Role must be student, teacher, or dean');
@@ -457,6 +531,8 @@ function presentClass(row, { includeLesson = false, viewer = null } = {}) {
     summary: row.summary,
     credits: int(row.credits),
     assignment: row.assignment,
+    department: row.department || 'classic',
+    department_name: departmentName(row.department || 'classic'),
     example_meme_url: row.example_meme_url,
     example_meme_caption: row.example_meme_caption,
     enrolled_count: int(row.enrolled_count),
@@ -478,20 +554,30 @@ function classRow(id) {
   return db.prepare(`${classSelect} WHERE c.id = ?`).get(id) || null;
 }
 
-export function roundInfo() {
-  const approved = int(db.prepare(`SELECT COUNT(*) AS n FROM applications WHERE status = 'approved'`).get().n);
-  const remaining = Math.max(0, OPEN_TEACHER_SLOTS - approved);
+export function campusInfo() {
+  const courses = int(db.prepare('SELECT COUNT(*) AS n FROM classes').get().n);
+  const faculty = int(db.prepare('SELECT COUNT(*) AS n FROM users WHERE is_teacher = 1').get().n);
+  const pending = int(db.prepare(`SELECT COUNT(*) AS n FROM applications WHERE status = 'pending'`).get().n);
+  const students = int(db.prepare('SELECT COUNT(DISTINCT user_id) AS n FROM enrollments').get().n);
+  const submissions = int(db.prepare('SELECT COUNT(*) AS n FROM submissions').get().n);
   return {
-    name: 'Round 2',
-    label: 'Round 2: 5 Open Teacher Slots',
-    capacity: OPEN_TEACHER_SLOTS,
-    remaining,
-    open: remaining > 0,
+    name: 'Perpetual Term',
+    label: 'Open faculty. Every meme. No chair cap.',
+    open: true,
+    capacity: null,
+    remaining: null,
+    courses,
+    faculty,
+    students,
+    submissions,
+    pending_applications: pending,
   };
 }
 
-export function listClasses(user = null) {
-  const rows = db.prepare(`${classSelect} ORDER BY c.id ASC`).all();
+export function listClasses(user = null, department = null) {
+  const rows = department
+    ? db.prepare(`${classSelect} WHERE c.department = ? ORDER BY c.id ASC`).all(department)
+    : db.prepare(`${classSelect} ORDER BY c.id ASC`).all();
   return rows.map((row) => {
     const klass = presentClass(row);
     if (user) klass.viewer = viewerFor(row, user);
@@ -576,7 +662,7 @@ export function classRoster(classId) {
       id: int(row.teacher_id),
       handle: row.teacher_handle,
       display_name: row.teacher_display_name,
-      role: 'Lesson Creator',
+      role: 'Professor',
       enrollment_status: teacherEnrollment ? teacherEnrollment.status : null,
     },
     students,
@@ -584,6 +670,14 @@ export function classRoster(classId) {
 }
 
 function presentSubmission(row) {
+  const role = row.graded_by_role || null;
+  const grader = row.grader_handle
+    ? {
+      id: int(row.graded_by),
+      handle: row.grader_handle,
+      display_name: row.grader_display_name,
+    }
+    : null;
   return {
     id: int(row.id),
     class_id: int(row.class_id),
@@ -593,6 +687,9 @@ function presentSubmission(row) {
     feedback: row.feedback || null,
     created_at: row.created_at,
     graded_at: row.graded_at || null,
+    graded_by: grader,
+    graded_by_role: role,
+    grader_label: graderLabel(role, grader?.handle),
     student: {
       id: int(row.user_id),
       handle: row.student_handle,
@@ -602,9 +699,14 @@ function presentSubmission(row) {
 }
 
 const submissionSelect = `
-  SELECT s.*, u.handle AS student_handle, u.display_name AS student_display_name
+  SELECT s.*,
+    u.handle AS student_handle,
+    u.display_name AS student_display_name,
+    g.handle AS grader_handle,
+    g.display_name AS grader_display_name
   FROM submissions s
   JOIN users u ON u.id = s.user_id
+  LEFT JOIN users g ON g.id = s.graded_by
 `;
 
 export function classSubmissions(classId) {
@@ -628,15 +730,30 @@ export function addSubmission({ classId, user, imageUrl, caption }) {
   return presentSubmission(saved);
 }
 
-export function gradeSubmission({ classId, submissionId, grader, grade, feedback }) {
+function bestLetter(classId, userId) {
+  const grades = db.prepare('SELECT grade FROM submissions WHERE class_id = ? AND user_id = ?').all(classId, userId);
+  let best = null;
+  for (const entry of grades) {
+    if (!LETTER_RANK[entry.grade]) continue;
+    if (!best || LETTER_RANK[entry.grade] > LETTER_RANK[best]) best = entry.grade;
+  }
+  return best;
+}
+
+function enrollmentFromLetter(letter, credits) {
+  if (!letter) return { status: 'Enrolled', credits_awarded: 0, grade_points: null };
+  if (!CREDIT_LETTERS.has(letter)) return { status: 'F', credits_awarded: 0, grade_points: 0 };
+  return { status: letter, credits_awarded: credits, grade_points: LETTER_POINTS[letter] };
+}
+
+export function gradeSubmission({ classId, submissionId, grader, grade, status, feedback }) {
   const row = classRow(classId);
   if (!row) throw new HttpError(404, 'Class not found');
   if (!(grader.is_dean || int(grader.id) === int(row.teacher_id))) {
-    throw new HttpError(403, 'Only the Lesson Creator or the Dean can grade this class');
+    throw new HttpError(403, 'Only the professor or the Dean can grade this class');
   }
-  if (grade !== 'Pass' && grade !== 'Not Yet') {
-    throw new HttpError(400, 'Grade must be Pass or Not Yet');
-  }
+  const letter = normalizeGrade(grade, status);
+  const gradedByRole = int(grader.id) === int(row.teacher_id) ? 'professor' : 'dean_override';
   const submission = db.prepare('SELECT * FROM submissions WHERE id = ? AND class_id = ?').get(submissionId, classId);
   if (!submission) throw new HttpError(404, 'Submission not found');
   let cleanFeedback = submission.feedback || null;
@@ -653,25 +770,19 @@ export function gradeSubmission({ classId, submissionId, grader, grade, feedback
   try {
     db.prepare(`
       UPDATE submissions
-      SET grade = ?, feedback = ?, graded_at = ?, graded_by = ?
+      SET grade = ?, feedback = ?, graded_at = ?, graded_by = ?, graded_by_role = ?
       WHERE id = ?
-    `).run(grade, cleanFeedback, now(), grader.id, submission.id);
-
-    const passes = int(db.prepare(`
-      SELECT COUNT(*) AS n FROM submissions
-      WHERE class_id = ? AND user_id = ? AND grade = 'Pass'
-    `).get(classId, submission.user_id).n);
+    `).run(letter, cleanFeedback, now(), grader.id, gradedByRole, submission.id);
 
     const enrollment = db.prepare('SELECT * FROM enrollments WHERE class_id = ? AND user_id = ?').get(classId, submission.user_id);
     let enrollmentState = null;
     if (enrollment) {
-      if (passes > 0) {
-        db.prepare(`UPDATE enrollments SET status = 'Passed', credits_awarded = ? WHERE id = ?`).run(int(row.credits), enrollment.id);
-        enrollmentState = { status: 'Passed', credits_awarded: int(row.credits) };
-      } else {
-        db.prepare(`UPDATE enrollments SET status = 'Enrolled', credits_awarded = 0 WHERE id = ?`).run(enrollment.id);
-        enrollmentState = { status: 'Enrolled', credits_awarded: 0 };
-      }
+      enrollmentState = enrollmentFromLetter(bestLetter(classId, submission.user_id), int(row.credits));
+      db.prepare(`UPDATE enrollments SET status = ?, credits_awarded = ? WHERE id = ?`).run(
+        enrollmentState.status,
+        enrollmentState.credits_awarded,
+        enrollment.id,
+      );
     }
     db.exec('COMMIT');
     const saved = db.prepare(`${submissionSelect} WHERE s.id = ?`).get(submission.id);
@@ -692,6 +803,8 @@ function presentApplication(row) {
     lesson_title: row.lesson_title,
     outline: row.outline,
     assignment: row.assignment,
+    department: row.department || 'classic',
+    department_name: departmentName(row.department || 'classic'),
     status: row.status,
     created_at: row.created_at,
     reviewed_at: row.reviewed_at || null,
@@ -713,12 +826,13 @@ export function listApplications() {
   `).all().map(presentApplication);
 }
 
-export function addApplication({ handle, wallet, imageUrl, lessonTitle, outline, assignment }) {
+export function addApplication({ handle, wallet, imageUrl, lessonTitle, outline, assignment, department }) {
   const cleanHandle = assertHandle(handle);
   const cleanWallet = assertWallet(wallet);
   const title = cleanText(lessonTitle, { min: 4, max: 140, label: 'Lesson title' });
   const cleanOutline = cleanText(outline, { min: 20, max: 8000, label: 'Outline' });
   const cleanAssignment = cleanText(assignment, { min: 10, max: 4000, label: 'Assignment' });
+  const dept = assertDepartment(department, { fallback: true });
   const url = assertImageUrl(imageUrl);
   const user = ensureUser({
     handle: cleanHandle,
@@ -727,9 +841,9 @@ export function addApplication({ handle, wallet, imageUrl, lessonTitle, outline,
   });
   const info = db.prepare(`
     INSERT INTO applications (
-      user_id, handle, wallet_address, image_url, lesson_title, outline, assignment, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-  `).run(user.id, cleanHandle, cleanWallet, url, title, cleanOutline, cleanAssignment, now());
+      user_id, handle, wallet_address, image_url, lesson_title, outline, assignment, department, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+  `).run(user.id, cleanHandle, cleanWallet, url, title, cleanOutline, cleanAssignment, dept, now());
   return presentApplication(db.prepare(`${applicationSelect} WHERE a.id = ?`).get(int(info.lastInsertRowid)));
 }
 
@@ -755,10 +869,6 @@ export function approveApplication(applicationId, dean) {
     const appRow = db.prepare('SELECT * FROM applications WHERE id = ?').get(applicationId);
     if (!appRow) throw new HttpError(404, 'Application not found');
     if (appRow.status !== 'pending') throw new HttpError(409, 'This application has already been reviewed');
-    const approved = int(db.prepare(`SELECT COUNT(*) AS n FROM applications WHERE status = 'approved'`).get().n);
-    if (approved >= OPEN_TEACHER_SLOTS) {
-      throw new HttpError(409, 'Round 2 has no open teacher slots left');
-    }
     const teacher = ensureUser({
       handle: appRow.handle,
       displayName: appRow.handle,
@@ -777,8 +887,8 @@ export function approveApplication(applicationId, dean) {
     const info = db.prepare(`
       INSERT INTO classes (
         code, title, summary, lesson_json, credits, teacher_id,
-        example_meme_url, example_meme_caption, assignment, source_application_id, created_at
-      ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+        example_meme_url, example_meme_caption, assignment, department, source_application_id, created_at
+      ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       code,
       appRow.lesson_title,
@@ -788,6 +898,7 @@ export function approveApplication(applicationId, dean) {
       appRow.image_url,
       appRow.lesson_title,
       appRow.assignment,
+      appRow.department || 'classic',
       appRow.id,
       createdAt,
     );
@@ -820,6 +931,12 @@ export function declineApplication(applicationId, dean) {
   return presentApplication(db.prepare(`${applicationSelect} WHERE a.id = ?`).get(applicationId));
 }
 
+export function publicTranscript(handle) {
+  const user = getUserByHandle(assertHandle(handle));
+  if (!user) throw new HttpError(404, 'Student not found');
+  return userTranscript(user);
+}
+
 export function userTranscript(user) {
   const enrollments = db.prepare(`
     SELECT e.*, c.code, c.title, c.credits,
@@ -842,9 +959,11 @@ export function userTranscript(user) {
     byClass.set(submission.class_id, list);
   }
   const stats = enrollmentStats(user.id);
+  const gpa = gpaFromRows(enrollments);
   return {
     user: toPublicUser(user, stats),
     credits_earned: stats.creditsEarned,
+    gpa,
     enrollments: enrollments.map((entry) => ({
       status: entry.status,
       credits_awarded: int(entry.credits_awarded),
@@ -859,9 +978,100 @@ export function userTranscript(user) {
           display_name: entry.teacher_display_name,
         },
       },
+      grade_points: Object.prototype.hasOwnProperty.call(LETTER_POINTS, entry.status) ? LETTER_POINTS[entry.status] : null,
       submissions: byClass.get(int(entry.class_id)) || [],
     })),
   };
+}
+
+function presentFeedSubmission(row) {
+  return {
+    ...presentSubmission(row),
+    class_code: row.class_code,
+    class_title: row.class_title,
+    department: row.class_department || 'classic',
+    department_name: departmentName(row.class_department || 'classic'),
+  };
+}
+
+const feedSelect = `
+  SELECT s.*,
+    u.handle AS student_handle,
+    u.display_name AS student_display_name,
+    c.code AS class_code,
+    c.title AS class_title,
+    c.department AS class_department,
+    c.teacher_id AS class_teacher_id,
+    g.handle AS grader_handle,
+    g.display_name AS grader_display_name
+  FROM submissions s
+  JOIN users u ON u.id = s.user_id
+  JOIN classes c ON c.id = s.class_id
+  LEFT JOIN users g ON g.id = s.graded_by
+`;
+
+export function campusFeed(limit = 12) {
+  const cap = Math.min(40, Math.max(1, int(limit) || 12));
+  const deansList = db.prepare(`
+    ${feedSelect}
+    WHERE s.grade = 'A'
+    ORDER BY s.graded_at DESC, s.id DESC
+    LIMIT ?
+  `).all(cap).map(presentFeedSubmission);
+  const latest = db.prepare(`
+    ${feedSelect}
+    ORDER BY s.id DESC
+    LIMIT ?
+  `).all(cap).map(presentFeedSubmission);
+  const seen = new Set(POSTERS.map((poster) => poster.src));
+  const live = [];
+  for (const item of [...deansList, ...latest]) {
+    if (!item.image_url || seen.has(item.image_url)) continue;
+    seen.add(item.image_url);
+    live.push({
+      src: item.image_url,
+      caption: item.caption,
+      genre: item.class_code,
+      live: true,
+    });
+  }
+  const wall = [];
+  let liveIndex = 0;
+  POSTERS.forEach((poster, index) => {
+    wall.push({ ...poster, live: false });
+    if (index % 2 === 1 && live[liveIndex]) {
+      wall.push(live[liveIndex]);
+      liveIndex += 1;
+    }
+  });
+  while (liveIndex < live.length) {
+    wall.push(live[liveIndex]);
+    liveIndex += 1;
+  }
+  return {
+    deans_list: deansList,
+    latest,
+    posters: POSTERS,
+    wall,
+    departments: DEPARTMENTS,
+    campus: campusInfo(),
+  };
+}
+
+export function listQueue(user, { filter = 'pending', limit = 40 } = {}) {
+  const cap = Math.min(80, Math.max(1, int(limit) || 40));
+  const pendingOnly = filter !== 'all';
+  const rows = db.prepare(`
+    ${feedSelect}
+    ${pendingOnly ? "WHERE s.grade = 'Pending'" : ''}
+    ORDER BY CASE WHEN s.grade = 'Pending' THEN 0 ELSE 1 END, s.id DESC
+    LIMIT ?
+  `).all(cap);
+  return rows.map((row) => {
+    const item = presentFeedSubmission(row);
+    item.can_grade = !!(user && (user.is_dean || int(user.id) === int(row.class_teacher_id)));
+    return item;
+  });
 }
 
 export function campusDirectory() {
@@ -869,11 +1079,23 @@ export function campusDirectory() {
     SELECT u.*,
       COALESCE((SELECT SUM(credits_awarded) FROM enrollments e WHERE e.user_id = u.id), 0) AS credits_earned,
       (SELECT COUNT(*) FROM classes c WHERE c.teacher_id = u.id) AS classes_taught,
-      (SELECT COUNT(*) FROM enrollments e WHERE e.user_id = u.id AND e.status = 'Passed') AS classes_passed,
+      (SELECT COUNT(*) FROM enrollments e WHERE e.user_id = u.id AND e.status IN ('A', 'B', 'C', 'D')) AS classes_passed,
       (SELECT COUNT(*) FROM enrollments e WHERE e.user_id = u.id) AS enrollment_count
     FROM users u
     ORDER BY credits_earned DESC, classes_taught DESC, u.display_name COLLATE NOCASE ASC, u.id ASC
   `).all();
+  const gradeRows = db.prepare(`
+    SELECT e.user_id, e.status, c.credits
+    FROM enrollments e
+    JOIN classes c ON c.id = e.class_id
+  `).all();
+  const gradesByUser = new Map();
+  for (const grade of gradeRows) {
+    const id = int(grade.user_id);
+    const list = gradesByUser.get(id) || [];
+    list.push(grade);
+    gradesByUser.set(id, list);
+  }
   return rows.map((row) => {
     const stats = {
       creditsEarned: int(row.credits_earned),
@@ -885,6 +1107,7 @@ export function campusDirectory() {
       credits_earned: stats.creditsEarned,
       classes_taught: int(row.classes_taught),
       classes_passed: stats.classesPassed,
+      gpa: gpaFromRows(gradesByUser.get(int(row.id)) || []),
     };
   });
 }
@@ -901,12 +1124,12 @@ function seed() {
   db.prepare(`
     INSERT INTO classes (
       code, title, summary, lesson_json, credits, teacher_id,
-      example_meme_url, example_meme_caption, assignment, created_at
-    ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+      example_meme_url, example_meme_caption, assignment, department, created_at
+    ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, 'classic', ?)
   `).run(
     'MEME 101',
     'The Midwit Bell Curve — Why Both Ends Agree',
-    'Both ends of the curve already agree. This course is the short sentence in the tails, the jargon in the middle, and the meme that proves it.',
+    'Founding intro course. Both ends of the curve already agree: one short sentence in the tails, jargon in the middle, and a meme that proves it.',
     JSON.stringify(LESSON_101),
     teacher.id,
     SPECIMEN_URL,
