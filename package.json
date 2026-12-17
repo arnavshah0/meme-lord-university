@@ -2,7 +2,7 @@
   "name": "meme-lord-university",
   "version": "1.0.0",
   "private": true,
-  "description": "Meme Lord University — a public campus for the bell-curve meme.",
+  "description": "Meme Lord University — a dank public campus for every meme format.",
   "type": "module",
   "engines": {
     "node": ">=22.5"

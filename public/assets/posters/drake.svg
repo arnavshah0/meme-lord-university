@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 480">
+  <rect width="360" height="480" fill="#fff4ea"/>
+  <rect x="16" y="16" width="328" height="448" fill="none" stroke="#1b1220" stroke-width="6"/>
+  <text x="28" y="54" fill="#1b1220" font-family="Impact, Haettenschweiler, sans-serif" font-size="24">TWO-PANEL VERDICT</text>
+  <rect x="28" y="78" width="304" height="170" fill="#ffd0e0" stroke="#1b1220" stroke-width="4"/>
+  <circle cx="92" cy="150" r="36" fill="#fff4ea" stroke="#1b1220" stroke-width="4"/>
+  <path d="M74 150h36" stroke="#e11d48" stroke-width="6" stroke-linecap="round"/>
+  <text x="146" y="142" fill="#1b1220" font-family="Impact, Haettenschweiler, sans-serif" font-size="28">NO</text>
+  <text x="146" y="176" fill="#1b1220" font-family="ui-monospace, monospace" font-size="14">corporate meme</text>
+  <rect x="28" y="260" width="304" height="180" fill="#d6ff4a" stroke="#1b1220" stroke-width="4"/>
+  <circle cx="92" cy="340" r="36" fill="#fff4ea" stroke="#1b1220" stroke-width="4"/>
+  <path d="M76 340l10 12 22-26" fill="none" stroke="#15803d" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="146" y="332" fill="#1b1220" font-family="Impact, Haettenschweiler, sans-serif" font-size="28">YES</text>
+  <text x="146" y="366" fill="#1b1220" font-family="ui-monospace, monospace" font-size="14">the stupid one</text>
+</svg>
