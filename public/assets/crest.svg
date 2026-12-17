@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 72" role="img" aria-label="Meme Lord University crest">
-  <path d="M32 2.5 58 11.5V36c0 16.2-11.2 27.4-26 33.2C17.2 63.4 6 52.2 6 36V11.5L32 2.5Z" fill="#1b2744"/>
-  <path d="M32 6.2 54.5 13.8V36c0 13.6-9.4 23.2-22.5 28.4C19 59.2 9.5 49.6 9.5 36V13.8L32 6.2Z" fill="none" stroke="#c6a15a" stroke-width="1.4"/>
-  <path d="M22 24.5h20l-2.2 4.2H39l3 6.2h-6.2L32 28.2 28.2 34.9H22l3-6.2h-.8L22 24.5Z" fill="#c6a15a"/>
+  <path d="M32 2.5 58 11.5V36c0 16.2-11.2 27.4-26 33.2C17.2 63.4 6 52.2 6 36V11.5L32 2.5Z" fill="#f8fafc"/>
+  <path d="M32 6.2 54.5 13.8V36c0 13.6-9.4 23.2-22.5 28.4C19 59.2 9.5 49.6 9.5 36V13.8L32 6.2Z" fill="none" stroke="#b45309" stroke-width="1.4"/>
+  <path d="M22 24.5h20l-2.2 4.2H39l3 6.2h-6.2L32 28.2 28.2 34.9H22l3-6.2h-.8L22 24.5Z" fill="#b45309"/>
   <circle cx="32" cy="44" r="9.2" fill="#f4efe6"/>
   <circle cx="28.6" cy="43.2" r="1.15" fill="#1b2744"/>
   <circle cx="35.4" cy="43.2" r="1.15" fill="#1b2744"/>

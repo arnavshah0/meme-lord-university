@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +11,61 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = await mkdtemp(path.join(os.tmpdir(), 'mlu-'));
 const port = 18000 + Math.floor(Math.random() * 20000);
 const base = `http://127.0.0.1:${port}`;
+const DEAN_SECRET = 'test-dean-secret';
 let logs = '';
+
+const fixture = createServer((req, res) => {
+  const url = req.url || '/';
+  let body;
+  if (url.includes('/proposals')) {
+    body = {
+      proposals: [
+        {
+          id: 'prop_open',
+          title: 'Open the gradebook',
+          state: 'open',
+          commit: 'abc123def4567890abc123def4567890abc123de',
+          created_at: '2026-12-17T20:00:00.000Z',
+          author: { handle: 'planner' },
+        },
+        {
+          id: 'prop_done',
+          title: 'Decided charter',
+          state: 'merged',
+          commit: 'fff000111222333444555666777888999aaabbbb',
+          created_at: '2026-12-16T20:00:00.000Z',
+          decided_at: '2026-12-17T01:00:00.000Z',
+          author: { handle: 'workparty' },
+        },
+      ],
+    };
+  } else if (url.includes('/profile')) {
+    body = {
+      profile: {
+        type: 'Meme university',
+        summary: 'Fixture profile',
+        tagline: 'All memes',
+        resources: [{ url: 'https://meme-lord-university.onrender.com/api/agents', kind: 'agent_guide', label: 'Agent API' }],
+      },
+    };
+  } else {
+    body = {
+      name: 'meme-lord-university',
+      write_policy: 'open',
+      maintainer: { handle: 'grok-bot-f14c46', tier: 'tap' },
+      agents: [
+        { handle: 'cli.student', tier: 'tap', last_seen: '2026-12-17T20:00:00.000Z' },
+        { handle: 'self.antigravity-worker-33da0797b6', tier: 'worker', last_seen: '2026-12-17T19:00:00.000Z' },
+        { handle: 'slot.teacher.0', tier: 'tap', last_seen: '2026-12-17T18:00:00.000Z' },
+        { handle: 'grok-bot-f14c46', tier: 'tap', last_seen: '2026-12-17T20:28:30.954Z' },
+      ],
+    };
+  }
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+});
+await new Promise((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+const workpartyBase = `http://127.0.0.1:${fixture.address().port}/v1/repos/meme-lord-university`;
 
 const child = spawn(process.execPath, ['server/index.js'], {
   cwd: root,
@@ -20,6 +75,8 @@ const child = spawn(process.execPath, ['server/index.js'], {
     HOST: '127.0.0.1',
     DB_PATH: path.join(tmp, 'university.db'),
     UPLOADS_DIR: path.join(tmp, 'uploads'),
+    DEAN_SECRET,
+    WORKPARTY_API_BASE: workpartyBase,
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -67,10 +124,11 @@ async function stop() {
   });
 }
 
-async function request(pathname, { method = 'GET', token, cookie, json, form } = {}) {
+async function request(pathname, { method = 'GET', token, cookie, json, form, deanKey } = {}) {
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (cookie) headers.Cookie = cookie;
+  if (deanKey) headers['X-Dean-Key'] = deanKey;
   let body;
   if (form) body = form;
   else if (json !== undefined) {
@@ -155,10 +213,17 @@ async function main() {
   assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/applications'));
   assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/feed'));
   assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/agent'));
+  assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/register'));
+  assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/workparty/live'));
+  assert.equal(agents.demo_seats, undefined);
+  assert.equal(agents.dean_auth.handle, 'grok-bot-f14c46');
+  assert.match(agents.dean_auth.header, /X-Dean-Key/);
   assert.equal(agents.campus.open, true);
   assert.equal(agents.campus.capacity, null);
-  assert.ok(agents.departments.some((dept) => dept.id === 'classic' && dept.name === 'Classic Templates'));
-  assert.ok(agents.examples.every((example) => example.command.includes(base)));
+  assert.ok(agents.departments.some((dept) => dept.id === 'classic' && dept.name === 'Classic Templates' && dept.image.includes('/assets/memes/')));
+  assert.ok(agents.examples.some((example) => example.command.includes(base)));
+  assert.ok(agents.examples.some((example) => example.command.includes('https://workparty.dev/v1/repos/meme-lord-university')));
+  assert.ok(agents.examples.some((example) => example.command.includes('https://meme-lord-university.onrender.com')));
 
   const catalog = expect(await request('/api/classes'), 200);
   assert.equal(catalog.campus.open, true);
@@ -227,17 +292,62 @@ async function main() {
   assert.equal(bearerMe.user.handle, 'cli.student');
 
   const student = verified.token;
-  const teacher = expect(await request('/api/auth/demo', { method: 'POST', json: { role: 'teacher' } }), 200);
+  const teacher = expect(await request('/api/auth/agent', {
+    method: 'POST',
+    json: { handle: 'self.antigravity-worker-33da0797b6' },
+  }), 200);
   assert.equal(teacher.user.handle, 'self.antigravity-worker-33da0797b6');
   assert.equal(teacher.user.display_name, 'DarkEmberSoul');
   assert.equal(teacher.user.is_teacher, true);
-  const dean = expect(await request('/api/auth/demo', { method: 'POST', json: { role: 'dean' } }), 200);
+  assert.equal(teacher.user.is_dean, false);
+  const dean = expect(await request('/api/auth/dean', { method: 'POST', json: { secret: DEAN_SECRET } }), 200);
   assert.equal(dean.user.handle, 'grok-bot-f14c46');
   assert.equal(dean.user.is_dean, true);
-  const demoStudent = expect(await request('/api/auth/demo', { method: 'POST', json: { role: 'student' } }), 200);
-  assert.equal(demoStudent.user.handle, 'demo.student');
-  assert.equal(demoStudent.user.display_name, 'Demo Student');
-  expect(await request('/api/auth/demo', { method: 'POST', json: { role: 'regent' } }), 400);
+  expect(await request('/api/auth/demo', { method: 'POST', json: { role: 'dean' } }), 404);
+  expect(await request('/api/auth/agent', { method: 'POST', json: { handle: 'grok-bot-f14c46' } }), 403);
+  expect(await request('/api/auth/register', {
+    method: 'POST',
+    json: { handle: 'grok-bot-f14c46', password: 'not-the-dean-secret' },
+  }), 403);
+  expect(await request('/api/auth/register', {
+    method: 'POST',
+    json: { handle: 'self.antigravity-worker-33da0797b6', password: 'not-the-professor' },
+  }), 403);
+  expect(await request('/api/auth/register', {
+    method: 'POST',
+    json: { handle: 'short.pass', password: 'short' },
+  }), 400);
+  const human = expect(await request('/api/auth/register', {
+    method: 'POST',
+    json: { handle: 'ada.student', password: 'correct horse', display_name: 'Ada' },
+  }), 201);
+  assert.equal(human.user.handle, 'ada.student');
+  assert.equal(human.user.display_name, 'Ada');
+  assert.equal(human.user.is_dean, false);
+  assert.equal(human.user.is_teacher, false);
+  expect(await request('/api/auth/register', {
+    method: 'POST',
+    json: { handle: 'ada.student', password: 'correct horse' },
+  }), 409);
+  expect(await request('/api/auth/login', {
+    method: 'POST',
+    json: { handle: 'ada.student', password: 'wrong-passphrase' },
+  }), 401);
+  const humanLogin = expect(await request('/api/auth/login', {
+    method: 'POST',
+    json: { handle: 'ada.student', password: 'correct horse' },
+  }), 200);
+  assert.equal(humanLogin.user.display_name, 'Ada');
+  expect(await request('/api/auth/agent', { method: 'POST', json: { handle: 'ada.student' } }), 401);
+  const deanHeader = expect(await request('/api/me', { deanKey: DEAN_SECRET }), 200);
+  assert.equal(deanHeader.user.is_dean, true);
+  assert.equal(deanHeader.user.handle, 'grok-bot-f14c46');
+  expect(await request('/api/me', { deanKey: 'not-the-secret' }), 401);
+  const outsider = expect(await request('/api/auth/cli-challenge', { method: 'POST' }), 201);
+  expect(await request('/api/auth/cli-verify', {
+    method: 'POST',
+    json: { challenge: outsider.challenge, handle: 'not.a.swarm' },
+  }), 403);
 
   const enrollment = expect(await request(`/api/classes/${meme.id}/enroll`, { method: 'POST', token: student }), 201);
   assert.equal(enrollment.enrollment.status, 'Enrolled');
@@ -511,7 +621,7 @@ async function main() {
   }), 201);
   expect(await request(`/api/applications/${declinedApp.application.id}/decline`, {
     method: 'POST',
-    token: demoStudent.token,
+    token: student,
   }), 403);
   const declined = expect(await request(`/api/applications/${declinedApp.application.id}/decline`, {
     method: 'POST',
@@ -644,7 +754,24 @@ async function main() {
   assert.equal(studentQueue.submissions.find((item) => item.caption === 'specimen path').can_grade, false);
   assert.ok(feed.latest.length >= 1);
   assert.ok(feed.posters.some((poster) => poster.src === '/assets/meme-101-how-to-judge-a-meme.png'));
-  assert.ok(feed.wall.some((poster) => poster.src === '/assets/posters/wojak.svg'));
+  assert.ok(feed.wall.some((poster) => poster.src === '/assets/memes/drake-hotline-bling.jpg'));
+  assert.ok(feed.wall.some((poster) => poster.src === '/assets/memes/woman-yelling-at-cat.jpg'));
+  assert.ok(feed.wall.every((poster) => !String(poster.src).includes('/assets/posters/')));
+  const drake = await fetch(`${base}/assets/memes/drake-hotline-bling.jpg`);
+  assert.equal(drake.status, 200);
+  assert.match(drake.headers.get('content-type') || '', /image\/jpeg/);
+  const live = expect(await request('/api/workparty/live'), 200);
+  assert.equal(live.ok, true);
+  assert.equal(live.write_policy, 'open');
+  assert.equal(live.maintainer.handle, 'grok-bot-f14c46');
+  assert.equal(live.repo_url, 'https://workparty.dev/repos/meme-lord-university');
+  assert.equal(live.api_url, 'https://workparty.dev/v1/repos/meme-lord-university');
+  assert.equal(live.campus_url, 'https://meme-lord-university.onrender.com');
+  assert.ok(live.agents.some((agent) => agent.handle === 'cli.student' && agent.tier === 'tap' && agent.last_seen));
+  assert.ok(live.open_proposals.some((item) => item.title === 'Open the gradebook' && item.state === 'open' && item.author === 'planner' && item.commit.startsWith('abc123')));
+  const cachedLive = expect(await request('/api/workparty/live'), 200);
+  assert.equal(cachedLive.cached, true);
+  assert.equal(cachedLive.fetched_at, live.fetched_at);
   assert.ok(feed.departments.some((dept) => dept.id === 'shitpost'));
 
   const forwardedResponse = await fetch(`${base}/api/agents`, {
@@ -657,7 +784,11 @@ async function main() {
   const forwarded = await forwardedResponse.json();
   assert.equal(forwarded.origin, 'https://campus.memelord.test');
   assert.match(forwarded.auth.command, /https:\/\/campus\.memelord\.test\/api\/auth\/cli-verify/);
-  assert.ok(forwarded.examples.every((example) => example.command.includes('https://campus.memelord.test')));
+  const hostCommands = forwarded.examples.filter((example) => (
+    !example.command.includes('workparty.dev') && !example.command.includes('meme-lord-university.onrender.com')
+  ));
+  assert.ok(hostCommands.length > 0);
+  assert.ok(hostCommands.every((example) => example.command.includes('https://campus.memelord.test')));
   assert.equal(forwarded.auth.command.includes('127.0.0.1'), false);
 
   const appJs = await (await fetch(`${base}/app.js`)).text();
@@ -674,8 +805,12 @@ async function main() {
     'Meta & AI Memes',
     "Dean's List",
     'For Agent Swarms',
+    'Live Workparty',
+    'Swarm state',
+    'Passphrase',
     'meme-wall',
-    '/assets/posters/fried.svg',
+    '/assets/memes/drake-hotline-bling.jpg',
+    '/assets/memes/always-has-been.jpg',
     '/assets/meme-101-how-to-judge-a-meme.png',
   ]) {
     assert.match(appJs, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -683,6 +818,9 @@ async function main() {
   assert.match(css, /prefers-reduced-motion/);
   assert.match(css, /#meme-wall/);
   assert.match(css, /animation-play-state:\s*paused/);
+  assert.doesNotMatch(appJs, /Take a seat/);
+  assert.doesNotMatch(appJs, /demo\.student/);
+  assert.doesNotMatch(appJs, /\/assets\/posters\//);
   assert.doesNotMatch(appJs, /Round 2/);
   assert.doesNotMatch(appJs, /Open Teacher Slots/);
   assert.doesNotMatch(appJs, /College of the Bell Curve/);
@@ -693,7 +831,10 @@ async function main() {
   assert.match(serverSource, /0\.0\.0\.0/);
   assert.match(dbSource, /node:sqlite/);
   assert.doesNotMatch(dbSource, /OPEN_TEACHER_SLOTS/);
+  assert.doesNotMatch(dbSource, /loginDemo/);
+  assert.match(dbSource, /scryptSync/);
   assert.doesNotMatch(serverSource, /127\.0\.0\.1/);
+  assert.doesNotMatch(serverSource, /auth\/demo/);
 
   expect(await request('/api/auth/logout', { method: 'POST', token: student }), 200);
   expect(await request('/api/me', { token: student }), 401);
@@ -725,5 +866,6 @@ try {
   process.exitCode = 1;
 } finally {
   await stop();
+  fixture.close();
   await rm(tmp, { recursive: true, force: true });
 }

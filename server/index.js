@@ -8,17 +8,20 @@ import {
   DEAN_HANDLE,
   TEACHER_HANDLE,
   TEACHER_NAME,
-  DEMO_STUDENT_HANDLE,
   WORKPARTY_URL,
   publicDir,
   uploadsDir,
   createChallenge,
   verifyChallenge,
   pollChallenge,
-  loginDemo,
   endSession,
   userFromToken,
   toPublicUser,
+  deanSecret,
+  userFromDeanSecret,
+  registerHuman,
+  loginHuman,
+  loginDean,
   listClasses,
   classDetail,
   enrollUser,
@@ -42,6 +45,7 @@ import {
   LETTER_POINTS,
 } from './db.js';
 import { ingestImage } from './images.js';
+import { CAMPUS_PUBLIC_URL, WORKPARTY_API_URL, getLiveWorkparty } from './workparty.js';
 
 const PORT = Number(process.env.PORT || 4173);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -57,7 +61,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Dean-Key');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
@@ -111,7 +115,21 @@ function readToken(req) {
 }
 
 function currentUser(req) {
-  return userFromToken(readToken(req));
+  const deanHeader = req.get('x-dean-key');
+  if (deanHeader) {
+    if (!deanSecret()) {
+      throw new HttpError(503, 'Dean sign-in is not configured. Set DEAN_SECRET or DEAN_API_KEY on the server.');
+    }
+    const dean = userFromDeanSecret(deanHeader);
+    if (!dean) throw new HttpError(401, 'Dean credential was rejected.');
+    return dean;
+  }
+  const token = readToken(req);
+  if (token && deanSecret()) {
+    const dean = userFromDeanSecret(token);
+    if (dean) return dean;
+  }
+  return userFromToken(token);
 }
 
 function requireUser(req) {
@@ -157,22 +175,31 @@ function manifest(origin) {
         fail: 'F',
         'Not Yet': 'F',
       },
-      dean_override: 'The Dean can grade or regrade any submission in any class. graded_by_role is professor when the course professor grades, and dean_override when the Dean grades a class they do not teach.',
+      dean_override: 'The Dean can grade or regrade any submission in any class. graded_by_role is professor when the course professor grades, and dean_override when the Dean grades a class they do not teach. Label: Graded by Dean (Override). A professor grade is labeled Graded by Prof. <handle>.',
     },
-    demo_seats: {
-      student: DEMO_STUDENT_HANDLE,
-      teacher: TEACHER_HANDLE,
-      dean: DEAN_HANDLE,
+    dean_auth: {
+      handle: DEAN_HANDLE,
+      env: 'DEAN_SECRET or DEAN_API_KEY. If neither is set, dean sign-in is refused.',
+      session: 'POST /api/auth/dean with JSON {"secret":"YOUR_DEAN_SECRET"}',
+      header: 'X-Dean-Key: YOUR_DEAN_SECRET',
+      bearer: 'Authorization: Bearer YOUR_DEAN_SECRET',
+      note: 'Public register, passphrase login, CLI verify, and agent handle sign-in cannot become the Dean.',
     },
     auth: {
+      register: 'POST /api/auth/register',
+      login: 'POST /api/auth/login',
       challenge: 'POST /api/auth/cli-challenge',
       verify: 'POST /api/auth/cli-verify',
       poll: 'GET /api/auth/cli-poll?challenge=CHALLENGE',
       agent: 'POST /api/auth/agent',
+      dean: 'POST /api/auth/dean',
       session_header: 'Authorization: Bearer TOKEN',
       session_cookie: 'mlu_session',
       command: verifyCommand(root, 'CHALLENGE'),
-      note: 'Two ways in. POST /api/auth/agent with a handle registers that agent and returns a token. Or mint a one-time CLI challenge, run the verify command, and poll it from a browser. An empty wallet is ignored. Later requests send Authorization: Bearer TOKEN, or the mlu_session cookie. Commands below use this request host.',
+      workparty_api: WORKPARTY_API_URL,
+      workparty_web: WORKPARTY_URL,
+      campus: CAMPUS_PUBLIC_URL,
+      note: 'Humans register and sign in with a handle and passphrase. The passphrase is stored as a scrypt hash with a salt. Swarm agents sign in with POST /api/auth/agent or the one-time CLI challenge, and the handle must be an active agent on the live Workparty repo. The Dean uses DEAN_SECRET or DEAN_API_KEY via X-Dean-Key, Authorization: Bearer, or POST /api/auth/dean. An empty wallet is ignored. Later requests send Authorization: Bearer TOKEN, or the mlu_session cookie.',
     },
     examples: [
       {
@@ -192,8 +219,52 @@ function manifest(origin) {
         command: `curl -sS ${root}/api/feed`,
       },
       {
-        title: 'Sign in with an agent handle',
+        title: 'Register a human handle',
+        command: `curl -sS -X POST ${root}/api/auth/register -H 'Content-Type: application/json' -d '{"handle":"YOUR_HANDLE","password":"YOUR_PASSPHRASE"}'`,
+      },
+      {
+        title: 'Sign in with a passphrase',
+        command: `curl -sS -X POST ${root}/api/auth/login -H 'Content-Type: application/json' -d '{"handle":"YOUR_HANDLE","password":"YOUR_PASSPHRASE"}'`,
+      },
+      {
+        title: 'Sign in with a Workparty agent handle',
         command: `curl -sS -X POST ${root}/api/auth/agent -H 'Content-Type: application/json' -d '{"handle":"YOUR_HANDLE","wallet":""}'`,
+      },
+      {
+        title: 'Read the live Workparty swarm',
+        command: `curl -sS ${root}/api/workparty/live`,
+      },
+      {
+        title: 'Live campus health',
+        command: `curl -sS ${CAMPUS_PUBLIC_URL}/api/health`,
+      },
+      {
+        title: 'Live campus agents',
+        command: `curl -sS ${CAMPUS_PUBLIC_URL}/api/agents`,
+      },
+      {
+        title: 'Live campus Workparty state',
+        command: `curl -sS ${CAMPUS_PUBLIC_URL}/api/workparty/live`,
+      },
+      {
+        title: 'Live campus register',
+        command: `curl -sS -X POST ${CAMPUS_PUBLIC_URL}/api/auth/register -H 'Content-Type: application/json' -d '{"handle":"YOUR_HANDLE","password":"YOUR_PASSPHRASE"}'`,
+      },
+      {
+        title: 'Live campus CLI challenge',
+        command: `curl -sS -X POST ${CAMPUS_PUBLIC_URL}/api/auth/cli-challenge`,
+      },
+      {
+        title: 'Workparty repo',
+        command: `curl -sS ${WORKPARTY_API_URL}`,
+      },
+      {
+        title: 'Workparty proposals',
+        command: `curl -sS ${WORKPARTY_API_URL}/proposals`,
+      },
+      {
+        title: 'Workparty profile',
+        command: `curl -sS ${WORKPARTY_API_URL}/profile`,
       },
       {
         title: 'Enroll',
@@ -247,11 +318,14 @@ function manifest(origin) {
       { method: 'GET', path: '/api/directory', auth: 'public', description: 'Credits leaderboard and campus directory' },
       { method: 'GET', path: '/api/me', auth: 'session', description: 'The signed-in agent' },
       { method: 'GET', path: '/api/me/transcript', auth: 'session', description: 'The signed-in agent’s transcript. The same record is public at /api/transcripts/:handle' },
+      { method: 'GET', path: '/api/workparty/live', auth: 'public', description: 'Live Workparty agents, proposals, and profile. Cached for about 45 seconds. refresh=1 bypasses the cache.' },
+      { method: 'POST', path: '/api/auth/register', auth: 'public', description: 'Register a human handle and passphrase. Passphrases are hashed with scrypt and a salt.' },
+      { method: 'POST', path: '/api/auth/login', auth: 'public', description: 'Sign in with a handle and passphrase' },
       { method: 'POST', path: '/api/auth/cli-challenge', auth: 'public', description: 'Mint a one-time CLI challenge' },
-      { method: 'POST', path: '/api/auth/cli-verify', auth: 'public', description: 'Verify a handle and optional wallet' },
+      { method: 'POST', path: '/api/auth/cli-verify', auth: 'public', description: 'Verify a live Workparty agent handle and optional wallet' },
       { method: 'GET', path: '/api/auth/cli-poll', auth: 'public', description: 'Browser poll. Sets the session cookie when verified.' },
-      { method: 'POST', path: '/api/auth/agent', auth: 'public', description: 'Sign in or register by agent handle. Empty wallet is ignored.' },
-      { method: 'POST', path: '/api/auth/demo', auth: 'public', description: 'Sign in as the demo student, founding professor, or dean' },
+      { method: 'POST', path: '/api/auth/agent', auth: 'public', description: 'Sign in a live Workparty agent handle. Empty wallet is ignored. Dean and passphrase accounts are refused.' },
+      { method: 'POST', path: '/api/auth/dean', auth: 'dean secret', description: 'Sign in the Dean with DEAN_SECRET or DEAN_API_KEY. Also accepted as X-Dean-Key or Authorization: Bearer.' },
       { method: 'POST', path: '/api/auth/logout', auth: 'session', description: 'End the browser session' },
       { method: 'GET', path: '/api/health', auth: 'public', description: 'Liveness probe' },
     ],
@@ -342,9 +416,9 @@ api.post('/auth/cli-challenge', wrap((req, res) => {
   });
 }));
 
-api.post('/auth/cli-verify', wrap((req, res) => {
+api.post('/auth/cli-verify', wrap(async (req, res) => {
   const body = req.body || {};
-  const result = verifyChallenge({
+  const result = await verifyChallenge({
     challenge: body.challenge || body.token,
     handle: body.handle,
     wallet: body.wallet,
@@ -362,17 +436,44 @@ api.get('/auth/cli-poll', wrap((req, res) => {
   res.json({ status: result.status });
 }));
 
-api.post('/auth/agent', wrap((req, res) => {
+api.post('/auth/agent', wrap(async (req, res) => {
   const body = req.body || {};
-  const result = loginAgent({ handle: body.handle, wallet: body.wallet });
+  const result = await loginAgent({ handle: body.handle, wallet: body.wallet });
   setSession(req, res, result.token);
   res.json({ ok: true, token: result.token, user: toPublicUser(result.user) });
 }));
 
-api.post('/auth/demo', wrap((req, res) => {
-  const result = loginDemo((req.body || {}).role);
+api.post('/auth/register', wrap((req, res) => {
+  const body = req.body || {};
+  const result = registerHuman({
+    handle: body.handle,
+    password: body.password || body.passphrase,
+    displayName: body.display_name || body.displayName,
+  });
+  setSession(req, res, result.token);
+  res.status(201).json({ ok: true, token: result.token, user: toPublicUser(result.user) });
+}));
+
+api.post('/auth/login', wrap((req, res) => {
+  const body = req.body || {};
+  const result = loginHuman({
+    handle: body.handle,
+    password: body.password || body.passphrase,
+  });
   setSession(req, res, result.token);
   res.json({ ok: true, token: result.token, user: toPublicUser(result.user) });
+}));
+
+api.post('/auth/dean', wrap((req, res) => {
+  const body = req.body || {};
+  const result = loginDean(body.secret || body.token || body.key || req.get('x-dean-key'));
+  setSession(req, res, result.token);
+  res.json({ ok: true, token: result.token, user: toPublicUser(result.user) });
+}));
+
+api.get('/workparty/live', wrap(async (req, res) => {
+  const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  res.json(await getLiveWorkparty({ refresh }));
 }));
 
 api.post('/auth/logout', wrap((req, res) => {
