@@ -4,7 +4,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { DEPARTMENTS, POSTERS, departmentName, departmentIds } from './campus.js';
-import { canonicalSwarmHandle } from './workparty.js';
+import {
+  ed25519Thumbprint,
+  rosterIdMatches,
+  normalizeEd25519PublicKey,
+  verifyChallengeSignature,
+  containsExactCode,
+  messageProvesCode,
+} from './identity.js';
+import { canonicalSwarmHandle, rosterAgent, fetchRoomMessages, lookupDirectoryKey } from './workparty.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -229,6 +237,11 @@ ensureColumn('applications', 'department', "TEXT NOT NULL DEFAULT 'classic'");
 ensureColumn('submissions', 'graded_by_role', 'TEXT');
 ensureColumn('users', 'password_salt', 'TEXT');
 ensureColumn('users', 'password_hash', 'TEXT');
+ensureColumn('users', 'swarm_proven', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('users', 'ed25519_public_key', 'TEXT');
+ensureColumn('cli_challenges', 'verifier', 'TEXT');
+ensureColumn('cli_challenges', 'handle', 'TEXT');
+ensureColumn('cli_challenges', 'message_id', 'TEXT');
 
 export const LETTER_POINTS = { A: 4, B: 3, C: 2, D: 1, F: 0 };
 const LETTER_RANK = { A: 5, B: 4, C: 3, D: 2, F: 1 };
@@ -420,65 +433,147 @@ export function endSession(token) {
   if (token) db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
 }
 
-export function createChallenge() {
-  const token = crypto.randomBytes(24).toString('hex');
-  const createdAt = now();
-  const expiresAt = new Date(Date.now() + CHALLENGE_TTL_MS).toISOString();
-  db.prepare(`
-    INSERT INTO cli_challenges (token, status, created_at, expires_at)
-    VALUES (?, 'pending', ?, ?)
-  `).run(token, createdAt, expiresAt);
-  return { challenge: token, expires_at: expiresAt };
+const CHALLENGE_CODE = /^mlu-verify-[A-Za-z0-9._-]{16,160}$/;
+
+function secretsEqual(left, right) {
+  const a = crypto.createHash('sha256').update(String(left)).digest();
+  const b = crypto.createHash('sha256').update(String(right)).digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
-async function resolveSwarmHandle(handle) {
+function refuseDean(handle) {
   if (handlesEqual(handle, DEAN_HANDLE)) {
     throw new HttpError(403, 'The Dean signs in with the dean credential, not a public handle.');
   }
-  const existing = getUserByHandle(handle);
-  if (existing?.password_hash) {
-    throw new HttpError(401, 'This handle signs in with a passphrase.');
-  }
-  const swarmHandle = await canonicalSwarmHandle(handle);
-  if (swarmHandle === false) {
-    throw new HttpError(503, 'Workparty is unreachable, so swarm sign-in is paused. Use a passphrase, or try again.');
-  }
-  if (!swarmHandle) {
-    throw new HttpError(403, 'That handle is not an active agent on the Meme Lord University Workparty.');
-  }
-  return swarmHandle;
 }
 
-export async function verifyChallenge({ challenge, handle, wallet }) {
-  if (typeof challenge !== 'string' || !/^[a-f0-9]{32,128}$/i.test(challenge)) {
-    throw new HttpError(400, 'A challenge token is required');
+function challengeRow(challenge) {
+  if (typeof challenge !== 'string' || !CHALLENGE_CODE.test(challenge)) {
+    throw new HttpError(400, 'A challenge code is required');
   }
-  const cleanHandle = assertHandle(handle);
-  const cleanWallet = assertWallet(wallet);
-  const swarmHandle = await resolveSwarmHandle(cleanHandle);
+  const row = db.prepare('SELECT * FROM cli_challenges WHERE token = ?').get(challenge);
+  if (!row) throw new HttpError(404, 'Challenge not found');
+  return row;
+}
 
+function assertVerifier(row, verifier) {
+  if (typeof verifier !== 'string' || !/^[a-f0-9]{64}$/.test(verifier) || !row.verifier || !secretsEqual(verifier, row.verifier)) {
+    throw new HttpError(401, 'Challenge verifier was rejected.');
+  }
+}
+
+function assertChallengeOpen(row) {
+  if (row.status === 'verified') throw new HttpError(401, 'Challenge already used');
+  if (row.status === 'expired' || new Date(row.expires_at).getTime() <= Date.now()) {
+    if (row.status === 'pending') {
+      db.prepare(`UPDATE cli_challenges SET status = 'expired' WHERE token = ?`).run(row.token);
+    }
+    throw new HttpError(401, 'Challenge expired');
+  }
+}
+
+function refusePassphraseAccount(user) {
+  if (user?.is_dean) refuseDean(user.handle);
+  if (user?.password_hash && !user.swarm_proven) {
+    throw new HttpError(401, 'This handle signs in with a passphrase.');
+  }
+}
+
+export function createChallenge({ handle } = {}) {
+  let bound = null;
+  if (handle != null && String(handle).trim() !== '') {
+    bound = assertHandle(String(handle));
+    refuseDean(bound);
+    refusePassphraseAccount(getUserByHandle(bound));
+  }
+  const token = bound
+    ? `mlu-verify-${bound}-${crypto.randomBytes(24).toString('hex')}`
+    : `mlu-verify-${crypto.randomBytes(24).toString('hex')}`;
+  const verifier = crypto.randomBytes(32).toString('hex');
+  const createdAt = now();
+  const expiresAt = new Date(Date.now() + CHALLENGE_TTL_MS).toISOString();
+  db.prepare(`
+    INSERT INTO cli_challenges (token, verifier, handle, status, created_at, expires_at)
+    VALUES (?, ?, ?, 'pending', ?, ?)
+  `).run(token, verifier, bound, createdAt, expiresAt);
+  return { challenge: token, verifier, handle: bound, created_at: createdAt, expires_at: expiresAt };
+}
+
+async function requireRoomProof({ code, handle, issuedAt }) {
+  let messages;
+  try {
+    const since = new Date(Date.parse(issuedAt) - 30_000).toISOString();
+    messages = await fetchRoomMessages({ since });
+  } catch {
+    throw new HttpError(503, 'Workparty is unreachable, so swarm sign-in is paused. Use a passphrase, or try again.');
+  }
+  const own = messages.filter((message) => messageProvesCode(message, { code, handle, issuedAt }));
+  if (own.length) {
+    own.sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at));
+    return own[0];
+  }
+  const foreign = messages.some((message) => (
+    !handlesEqual(message.handle, handle) && containsExactCode(message.text, code)
+  ));
+  if (foreign) throw new HttpError(403, 'That challenge was posted by a different Workparty handle.');
+  throw new HttpError(401, 'No Workparty proof for this challenge. Post the code with your TAP key, or sign it with a key already bound to this handle.');
+}
+
+async function authorizedSigningKey({ handle, roster, publicKey, keyId, boundKey }) {
+  if (keyId != null && String(keyId).trim() !== '') {
+    const id = String(keyId).trim();
+    if (!/^[A-Za-z0-9_-]{8,128}$/.test(id)) throw new HttpError(400, 'key_id is not a directory key id.');
+    let record;
+    try {
+      record = await lookupDirectoryKey(id);
+    } catch {
+      throw new HttpError(503, 'The Visa agent directory is unreachable, so this key cannot be checked.');
+    }
+    if (!record) return null;
+    const thumb = ed25519Thumbprint(record.x);
+    const directoryMatch = record.handle && handlesEqual(record.handle, handle);
+    const rosterMatch = roster && typeof roster === 'object' && rosterIdMatches(roster.id, thumb);
+    if (directoryMatch || rosterMatch) return record.x;
+    return null;
+  }
+  if (boundKey && (!publicKey || publicKey === boundKey)) return boundKey;
+  if (publicKey && roster && typeof roster === 'object' && rosterIdMatches(roster.id, ed25519Thumbprint(publicKey))) {
+    return publicKey;
+  }
+  return null;
+}
+
+function commitSwarmLogin({ challenge, account, wallet, publicKey, passphrase, messageId }) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const row = db.prepare('SELECT * FROM cli_challenges WHERE token = ?').get(challenge);
-    if (!row) throw new HttpError(404, 'Challenge not found');
-    if (row.status === 'verified') throw new HttpError(409, 'Challenge already used');
+    if (!row || row.status === 'verified') throw new HttpError(401, 'Challenge already used');
     if (row.status === 'expired' || new Date(row.expires_at).getTime() <= Date.now()) {
       db.prepare(`UPDATE cli_challenges SET status = 'expired' WHERE token = ?`).run(challenge);
-      throw new HttpError(410, 'Challenge expired');
+      throw new HttpError(401, 'Challenge expired');
     }
-    const guarded = getUserByHandle(swarmHandle);
-    if (guarded?.password_hash) throw new HttpError(401, 'This handle signs in with a passphrase.');
+    const guarded = getUserByHandle(account);
+    refusePassphraseAccount(guarded);
+    refuseDean(account);
     const user = ensureUser({
-      handle: swarmHandle,
-      displayName: swarmHandle,
-      wallet: cleanWallet || undefined,
+      handle: account,
+      displayName: account,
+      wallet: wallet || undefined,
     });
+    db.prepare('UPDATE users SET swarm_proven = 1 WHERE id = ?').run(user.id);
+    if (publicKey) {
+      db.prepare('UPDATE users SET ed25519_public_key = ? WHERE id = ?').run(publicKey, user.id);
+    }
+    if (passphrase) {
+      const hashed = hashPassphrase(passphrase);
+      db.prepare('UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?').run(hashed.salt, hashed.hash, user.id);
+    }
     const token = createSession(user.id);
     db.prepare(`
       UPDATE cli_challenges
-      SET status = 'verified', session_token = ?, user_id = ?
+      SET status = 'verified', session_token = ?, user_id = ?, message_id = ?
       WHERE token = ?
-    `).run(token, user.id, challenge);
+    `).run(token, user.id, messageId || null, challenge);
     db.exec('COMMIT');
     return { token, user: getUser(user.id) };
   } catch (error) {
@@ -487,15 +582,89 @@ export async function verifyChallenge({ challenge, handle, wallet }) {
   }
 }
 
-export function pollChallenge(challenge) {
-  if (typeof challenge !== 'string' || !challenge) throw new HttpError(400, 'A challenge token is required');
-  const row = db.prepare('SELECT * FROM cli_challenges WHERE token = ?').get(challenge);
-  if (!row) throw new HttpError(404, 'Challenge not found');
-  if (row.status === 'verified' && row.session_token) {
+export async function verifyChallenge({
+  challenge,
+  verifier,
+  handle,
+  wallet,
+  signature,
+  publicKey,
+  keyId,
+  password,
+}) {
+  const row = challengeRow(challenge);
+  const cleanHandle = assertHandle(handle);
+  refuseDean(cleanHandle);
+  assertVerifier(row, verifier);
+  if (row.handle && !handlesEqual(row.handle, cleanHandle)) {
+    throw new HttpError(403, 'This challenge was issued for a different handle.');
+  }
+  assertChallengeOpen(row);
+  const cleanWallet = assertWallet(wallet);
+  const passphrase = password != null && String(password).length ? assertPassphrase(password) : null;
+  let suppliedKey = null;
+  if (publicKey != null && publicKey !== '') {
+    suppliedKey = normalizeEd25519PublicKey(publicKey);
+    if (!suppliedKey) throw new HttpError(400, 'Ed25519 public key must be 32 bytes, base64url.');
+  }
+  refusePassphraseAccount(getUserByHandle(cleanHandle));
+
+  const roster = await rosterAgent(cleanHandle);
+  const stored = getUserByHandle(roster && roster.handle ? roster.handle : cleanHandle);
+  refusePassphraseAccount(stored);
+  const sig = typeof signature === 'string' ? signature.trim() : '';
+  let proof;
+  if (sig) {
+    const authorized = await authorizedSigningKey({
+      handle: cleanHandle,
+      roster,
+      publicKey: suppliedKey,
+      keyId,
+      boundKey: stored?.ed25519_public_key || null,
+    });
+    if (authorized && verifyChallengeSignature(authorized, challenge, sig)) {
+      proof = { publicKey: authorized, message: null };
+    } else if (suppliedKey && verifyChallengeSignature(suppliedKey, challenge, sig)) {
+      const message = await requireRoomProof({ code: challenge, handle: cleanHandle, issuedAt: row.created_at });
+      proof = { publicKey: suppliedKey, message };
+    } else {
+      throw new HttpError(401, 'Signature was rejected. A public handle and challenge code are not proof.');
+    }
+  } else if (keyId != null && String(keyId).trim() !== '') {
+    throw new HttpError(401, 'A directory key id has to be presented with a signature of the challenge.');
+  } else {
+    const message = await requireRoomProof({ code: challenge, handle: cleanHandle, issuedAt: row.created_at });
+    proof = { publicKey: null, message };
+  }
+
+  const account = roster && roster.handle
+    ? roster.handle
+    : (proof.message && handlesEqual(proof.message.handle, cleanHandle) ? proof.message.handle : cleanHandle);
+  if (!handlesEqual(account, cleanHandle)) {
+    throw new HttpError(403, 'That handle is not an active agent on the Meme Lord University Workparty.');
+  }
+  return commitSwarmLogin({
+    challenge,
+    account,
+    wallet: cleanWallet,
+    publicKey: proof.publicKey,
+    passphrase,
+    messageId: proof.message?.id || null,
+  });
+}
+
+export function pollChallenge(challenge, verifier) {
+  const row = challengeRow(challenge);
+  const unlocked = typeof verifier === 'string'
+    && /^[a-f0-9]{64}$/.test(verifier)
+    && !!row.verifier
+    && secretsEqual(verifier, row.verifier);
+  if (row.status === 'verified' && row.session_token && unlocked) {
     const user = userFromToken(row.session_token);
     if (!user) return { status: 'expired' };
     return { status: 'verified', token: row.session_token, user };
   }
+  if (row.status === 'verified') return { status: 'verified' };
   if (row.status === 'expired' || new Date(row.expires_at).getTime() <= Date.now()) {
     if (row.status === 'pending') {
       db.prepare(`UPDATE cli_challenges SET status = 'expired' WHERE token = ?`).run(challenge);
@@ -573,7 +742,7 @@ export function userFromDeanSecret(presented) {
   return ensureUser({ handle: DEAN_HANDLE, displayName: 'The Dean', isDean: true });
 }
 
-export function registerHuman({ handle, password, displayName }) {
+export async function registerHuman({ handle, password, displayName }) {
   const cleanHandle = assertHandle(handle);
   if (handlesEqual(cleanHandle, DEAN_HANDLE)) {
     throw new HttpError(403, 'The Dean handle cannot be registered. Dean access uses DEAN_SECRET or DEAN_API_KEY.');
@@ -582,6 +751,10 @@ export function registerHuman({ handle, password, displayName }) {
     throw new HttpError(403, 'The founding professor handle cannot be claimed with a public passphrase.');
   }
   const passphrase = assertPassphrase(password);
+  const swarm = await canonicalSwarmHandle(cleanHandle);
+  if (swarm) {
+    throw new HttpError(403, 'That handle is a Workparty agent. Post a one-time challenge to the Workparty room to prove it.');
+  }
   const name = displayName == null || String(displayName).trim() === ''
     ? cleanHandle
     : cleanText(String(displayName), { min: 1, max: 80, label: 'Display name' });
@@ -589,6 +762,9 @@ export function registerHuman({ handle, password, displayName }) {
   const existing = getUserByHandle(cleanHandle);
   if (existing?.is_dean) {
     throw new HttpError(403, 'The Dean handle cannot be registered.');
+  }
+  if (existing?.swarm_proven) {
+    throw new HttpError(403, 'That handle is a proven Workparty agent. Sign in with the room proof or its bound key.');
   }
   if (existing?.password_hash) {
     throw new HttpError(409, 'That handle is already registered. Sign in with the passphrase.');
@@ -627,19 +803,46 @@ export function loginDean(presented) {
   return { token: createSession(user.id), user };
 }
 
-export async function loginAgent({ handle, wallet }) {
-  const cleanHandle = assertHandle(handle);
-  const cleanWallet = assertWallet(wallet);
-  const swarmHandle = await resolveSwarmHandle(cleanHandle);
-  const guarded = getUserByHandle(swarmHandle);
-  if (guarded?.password_hash) throw new HttpError(401, 'This handle signs in with a passphrase.');
-  const user = ensureUser({
-    handle: swarmHandle,
-    displayName: swarmHandle,
-    wallet: cleanWallet || undefined,
-  });
-  const token = createSession(user.id);
-  return { token, user: getUser(user.id) };
+export function bindPassphrase(user, password) {
+  if (!user?.swarm_proven || user.is_dean) {
+    throw new HttpError(403, 'Prove this Workparty handle before binding a passphrase.');
+  }
+  const passphrase = assertPassphrase(password);
+  const { salt, hash } = hashPassphrase(passphrase);
+  db.prepare('UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, user.id);
+  return getUser(user.id);
+}
+
+export function bindSigningKey(user, { challenge, verifier, publicKey, signature }) {
+  if (!user?.swarm_proven || user.is_dean) {
+    throw new HttpError(403, 'Prove this Workparty handle before binding a signing key.');
+  }
+  const x = normalizeEd25519PublicKey(publicKey);
+  if (!x) throw new HttpError(400, 'Ed25519 public key must be 32 bytes, base64url.');
+  const row = challengeRow(challenge);
+  refuseDean(user.handle);
+  assertVerifier(row, verifier);
+  if (row.handle && !handlesEqual(row.handle, user.handle)) {
+    throw new HttpError(403, 'This challenge was issued for a different handle.');
+  }
+  assertChallengeOpen(row);
+  if (!verifyChallengeSignature(x, row.token, signature)) {
+    throw new HttpError(401, 'Signature was rejected.');
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const current = db.prepare('SELECT * FROM cli_challenges WHERE token = ?').get(row.token);
+    if (!current || current.status !== 'pending' || new Date(current.expires_at).getTime() <= Date.now()) {
+      throw new HttpError(401, 'Challenge already used');
+    }
+    db.prepare('UPDATE users SET ed25519_public_key = ? WHERE id = ?').run(x, user.id);
+    db.prepare(`UPDATE cli_challenges SET status = 'verified', user_id = ? WHERE token = ?`).run(user.id, row.token);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return getUser(user.id);
 }
 
 const classSelect = `

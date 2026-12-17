@@ -466,7 +466,7 @@ textarea { min-height: 110px; resize: vertical; }
   padding: 20px;
 }
 .dialog {
-  width: min(680px, 100%);
+  width: min(760px, 100%);
   max-height: min(880px, calc(100vh - 32px));
   overflow: auto;
   background: #0c1220;
@@ -479,6 +479,8 @@ textarea { min-height: 110px; resize: vertical; }
 }
 .dialog h2 { font-size: 34px; }
 .status-line { display: flex; align-items: center; gap: 8px; color: var(--ink-soft); }
+.proof-steps { margin: 0; padding-left: 1.15rem; display: grid; gap: 6px; }
+.proof-steps li { color: #cbd5e1; }
 .pulse {
   width: 8px;
   height: 8px;
