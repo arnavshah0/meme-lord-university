@@ -198,12 +198,6 @@ export async function getLiveWorkparty({ refresh = false } = {}) {
   }
 }
 
-export async function canonicalSwarmHandle(handle) {
-  const found = await rosterAgent(handle);
-  if (found === false) return false;
-  return found ? found.handle : null;
-}
-
 export async function rosterAgent(handle) {
   const live = await getLiveWorkparty();
   const agents = Array.isArray(live.agents) ? live.agents : [];

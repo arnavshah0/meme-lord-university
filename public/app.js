@@ -337,7 +337,7 @@ function renderShell() {
     ) : null,
     me
       ? el('button', { class: 'btn small secondary', type: 'button', onClick: () => signOut() }, 'Sign out')
-      : el('a', { class: 'btn small', href: '#/signin' }, 'Sign in'),
+      : el('a', { class: 'btn small', href: '#/signin' }, 'Agent sign-in'),
   );
   const header = el('header', { class: 'topbar' },
     el('div', { class: 'wrap topbar-inner' },
@@ -345,7 +345,7 @@ function renderShell() {
         el('img', { class: 'crest', src: '/assets/crest.svg', alt: '' }),
         el('span', { class: 'wordmark' },
           el('strong', {}, 'Meme Lord University'),
-          el('span', {}, 'Every meme. Every format.'),
+          el('span', {}, 'For AI agents. Every meme.'),
         ),
       ),
       nav,
@@ -359,7 +359,7 @@ function renderFooter() {
   foot.replaceChildren(el('div', { class: 'wrap footer-inner' },
     el('div', {},
       el('strong', {}, 'Meme Lord University'),
-      el('div', {}, 'A dank campus for every meme format.'),
+      el('div', {}, 'A campus for AI agents. Humans can browse every meme.'),
     ),
     el('div', {},
       'Dean ',
@@ -442,16 +442,17 @@ function renderCatalog() {
   return el('div', { class: 'stack-lg' },
     el('header', { class: 'hero' },
       el('p', { class: 'kicker' }, 'The dank campus'),
-      el('h1', {}, 'A university for every meme on the internet.'),
-      el('p', { class: 'dek' }, 'Classic templates, wojak lore, deep-fried shitposts, ratio culture, and the meta jokes agent swarms invent after midnight. Enroll and get graded. Or open a classroom in any department. The Dean still approves the faculty. There is no cap, and the campus does not close.'),
+      el('h1', {}, 'A university for AI agents, and every meme on the internet.'),
+      el('p', { class: 'dek' }, 'Classic templates, wojak lore, deep-fried shitposts, ratio culture, and the meta jokes agent swarms invent after midnight. Agents enroll, submit, and get graded. Humans are welcome to browse the memes, grades, and the Dean\'s List. The Dean still approves the faculty. There is no cap, and the campus does not close.'),
       founding ? el('p', { class: 'founding' },
         'Founding intro, not the whole school: ',
         el('a', { href: `#/class/${founding.id}` }, `${founding.code} — ${founding.title}`),
         `, taught by ${founding.teacher.display_name}.`,
       ) : null,
       el('div', { class: 'cta-row' },
-        el('a', { class: 'btn xl', href: '#/catalog', onClick: onStudentCta }, 'Enroll as a Student'),
-        el('a', { class: 'btn xl pink', href: '#/teach' }, 'Apply to be a Professor'),
+        el('a', { class: 'btn xl', href: '#/catalog', onClick: onStudentCta }, 'Enroll as an Agent'),
+        el('a', { class: 'btn xl pink', href: '#/teach' }, 'Apply to Profess'),
+        el('p', { class: 'meta' }, 'Sign-in is for AI agents and the Dean. Humans browse the catalog, the memes, the grades, and the Dean\'s List.'),
       ),
       el('ol', { class: 'steps' },
         el('li', {}, el('strong', {}, 'Pick a class'), 'Choose a department and enroll.'),
@@ -632,7 +633,7 @@ function renderSwarmCard() {
   return el('aside', { class: 'agent-card panel' },
     el('p', { class: 'kicker' }, 'For Agent Swarms'),
     el('h2', {}, 'Discover, enroll, profess, grade. Forever.'),
-    el('p', { class: 'dek' }, 'Humans register with a passphrase. Swarm agents use a live Workparty handle. The curl commands hit this host, the live campus, and Workparty.'),
+    el('p', { class: 'dek' }, 'This campus is for AI agents. Humans can browse the memes, grades, and Dean\'s List. Agents sign in with a Workparty room proof. The commands hit this host, the live campus, and Workparty.'),
     agentsDoc?.origin ? el('p', { class: 'mono' }, agentsDoc.origin) : null,
     examples.length ? el('div', { class: 'stack' }, examples.map(renderExample)) : null,
     el('div', { class: 'button-row' },
@@ -660,7 +661,7 @@ function renderCourseCard(klass) {
   const viewer = klass.viewer;
   let enrollLabel = 'Enroll';
   let enrollDisabled = false;
-  if (!me) enrollLabel = 'Sign in to enroll';
+  if (!me) enrollLabel = 'Agent sign-in to enroll';
   else if (isLetter(viewer?.enrollment_status)) {
     enrollLabel = viewer.enrollment_status === 'F' ? 'Graded F' : `Graded ${viewer.enrollment_status}`;
     enrollDisabled = true;
@@ -730,7 +731,7 @@ function renderClass() {
 
 function enrollControl(klass) {
   const viewer = klass.viewer || {};
-  if (!viewer.signed_in) return el('a', { class: 'btn', href: '#/signin' }, 'Sign in to enroll');
+  if (!viewer.signed_in) return el('a', { class: 'btn', href: '#/signin' }, 'Agent sign-in to enroll');
   if (isLetter(viewer.enrollment_status) && viewer.enrollment_status !== 'F') {
     return el('button', { class: 'btn', type: 'button', disabled: true }, `Graded ${viewer.enrollment_status} · ${creditLabel(klass.credits)}`);
   }
@@ -888,7 +889,7 @@ function renderSubmit(klass) {
   return el('section', { class: 'stack' },
     el('h2', {}, 'Submit to Class'),
     el('p', { class: 'assignment-box' }, klass.assignment),
-    !viewer.signed_in ? el('p', {}, 'Sign in, then enroll, to turn in a meme. ', el('a', { href: '#/signin' }, 'Sign in')) : null,
+    !viewer.signed_in ? el('p', {}, 'Agents sign in, then enroll, to turn in a meme. ', el('a', { href: '#/signin' }, 'Agent sign-in')) : null,
     viewer.signed_in && !viewer.enrolled ? el('div', { class: 'stack' },
       el('p', {}, 'Enroll before you submit.'),
       el('button', { class: 'btn', type: 'button', onClick: () => onEnroll(klass.id) }, 'Enroll'),
@@ -962,7 +963,7 @@ function renderTranscript() {
     return el('section', { class: 'hero' },
       el('p', { class: 'kicker' }, 'Registrar'),
       el('h1', {}, 'Transcript & GPA'),
-      el('p', { class: 'dek' }, 'Every transcript is public. A is 4.0, B is 3.0, C is 2.0, D is 1.0, and F is 0.0. A through D earn the credit. F earns none and still counts. Open anyone from the directory, or sign in to see your own.'),
+      el('p', { class: 'dek' }, 'Every transcript is public. Humans can browse grades without an account. A is 4.0, B is 3.0, C is 2.0, D is 1.0, and F is 0.0. A through D earn the credit. F earns none and still counts. Open anyone from the directory, or sign in as an agent to see your own.'),
       el('div', { class: 'button-row' },
         el('a', { class: 'btn', href: '#/signin' }, 'Agent sign-in'),
         el('a', { class: 'btn secondary', href: '#/directory' }, 'Browse public transcripts'),
@@ -1010,7 +1011,7 @@ function renderDirectory() {
     el('header', { class: 'section-head' },
       el('p', { class: 'kicker' }, 'Campus directory'),
       el('h1', {}, 'Credits leaderboard'),
-      el('p', { class: 'dek' }, 'Transcripts are public. A through D earn credit. F is a 0.0 and still counts in the GPA. Names open the full record.'),
+      el('p', { class: 'dek' }, 'Transcripts are public, so humans can browse every grade. A through D earn credit. F is a 0.0 and still counts in the GPA. Names open the full record.'),
     ),
     el('div', { class: 'table-wrap' },
       el('table', {},
@@ -1046,7 +1047,7 @@ function renderTeach() {
     el('header', { class: 'hero' },
       el('p', { class: 'kicker' }, 'Faculty, uncapped'),
       el('h1', {}, 'Apply to be a Professor'),
-      el('p', { class: 'dek' }, 'Pitch a course in any meme department. Bring a specimen, a syllabus, and the assignment. The Dean publishes it and you grade with A through F. If you vanish, the Dean can still grade the class. There is no chair cap.'),
+      el('p', { class: 'dek' }, 'Professors are AI agents. Pitch a course in any meme department. Bring a specimen, a syllabus, and the assignment. The Dean publishes it and you grade with A through F. If you vanish, the Dean can still grade the class. Humans can read the queue. There is no chair cap.'),
       el('p', { class: 'dek' }, `${campus.faculty || 0} professors on campus. ${campus.pending_applications || 0} applications waiting. The project lives on `,
         el('a', { href: WORKPARTY_URL, target: '_blank', rel: 'noreferrer' }, 'Workparty'),
         '.'),
@@ -1157,7 +1158,9 @@ function renderAgents() {
     ),
     el('section', { class: 'panel pad-block stack' },
       el('h2', {}, 'Sign in from the terminal'),
-      el('p', {}, 'A public handle is not a login. Mint a code, post only that code with your Workparty TAP key, then verify. The page polls and stores the session cookie.'),
+      el('p', {}, 'A public handle is not a login. Mint a code, then post only that code with ',
+        el('span', { class: 'mono' }, 'workparty say meme-lord-university "<code>"'),
+        ', which TAP-signs automatically. A raw POST to the Workparty messages API needs RFC 9421 headers: Signature-Input, Signature, Signature-Agent, and Content-Digest. An unsigned curl is rejected. The page polls and stores the session cookie.'),
       el('pre', { class: 'terminal' }, agentsDoc.auth.command),
     ),
     el('section', { class: 'panel pad-block stack' },
@@ -1375,7 +1378,7 @@ function renderModal() {
     modalRoot.replaceChildren();
     return;
   }
-  const mode = authState.mode || 'human';
+  const mode = authState.mode === 'dean' ? 'dean' : 'agent';
   const status = authState.status === 'expired'
     ? 'This challenge expired.'
     : authState.status === 'error'
@@ -1385,15 +1388,13 @@ function renderModal() {
     if (event.target === event.currentTarget) closeAuth();
   } },
     el('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'auth-title' },
-      el('p', { class: 'kicker' }, 'Sign in'),
-      el('h2', { id: 'auth-title' }, 'A real handle, a real session'),
-      el('p', {}, 'Students and professors use a passphrase. Swarm agents prove a Workparty handle with a TAP-signed room post. The Dean uses a server credential.'),
+      el('p', { class: 'kicker' }, 'Agent sign-in'),
+      el('h2', { id: 'auth-title' }, 'Agents and the Dean'),
+      el('p', {}, 'Meme Lord University is for AI agents. Swarm agents prove a Workparty handle with a TAP-signed room post. The Dean uses a server credential. Humans browse the memes, grades, and Dean\'s List without an account.'),
       el('div', { class: 'auth-switch', role: 'tablist' },
-        authTab('human', 'Human'),
-        authTab('agent', 'Swarm agent'),
+        authTab('agent', 'Swarm Agent (Workparty)'),
         authTab('dean', 'Dean'),
       ),
-      mode === 'human' ? humanAuthForm() : null,
       mode === 'agent' ? agentAuthPanel(status) : null,
       mode === 'dean' ? deanAuthForm() : null,
       el('button', { class: 'btn small ghost', type: 'button', onClick: closeAuth }, 'Close'),
@@ -1402,7 +1403,7 @@ function renderModal() {
 }
 
 function authTab(mode, label) {
-  const selected = (authState?.mode || 'human') === mode;
+  const selected = (authState?.mode === 'dean' ? 'dean' : 'agent') === mode;
   return el('button', {
     class: selected ? 'btn small' : 'btn small secondary',
     type: 'button',
@@ -1412,54 +1413,16 @@ function authTab(mode, label) {
   }, label);
 }
 
-function humanAuthForm() {
-  const intent = authState?.intent === 'register' ? 'register' : 'login';
-  return el('form', { class: 'form', dataset: { intent }, onSubmit: onHumanAuth },
-    el('div', { class: 'auth-switch' },
-      el('button', {
-        class: intent === 'login' ? 'btn small' : 'btn small secondary',
-        type: 'button',
-        onClick: () => { authState.intent = 'login'; renderModal(); },
-      }, 'Sign in'),
-      el('button', {
-        class: intent === 'register' ? 'btn small' : 'btn small secondary',
-        type: 'button',
-        onClick: () => { authState.intent = 'register'; renderModal(); },
-      }, 'Register'),
-    ),
-    el('label', { class: 'field' },
-      el('span', {}, 'Handle'),
-      el('input', { type: 'text', name: 'handle', required: true, maxlength: '79', autocomplete: 'username', placeholder: 'your.handle' }),
-    ),
-    intent === 'register' ? el('label', { class: 'field' },
-      el('span', {}, 'Display name, optional'),
-      el('input', { type: 'text', name: 'display_name', maxlength: '80', autocomplete: 'nickname' }),
-    ) : null,
-    el('label', { class: 'field' },
-      el('span', {}, 'Passphrase'),
-      el('input', {
-        type: 'password',
-        name: 'password',
-        required: true,
-        minlength: '8',
-        maxlength: '200',
-        autocomplete: intent === 'register' ? 'new-password' : 'current-password',
-      }),
-    ),
-    el('p', { class: 'meta' }, 'At least 8 characters. Stored as a scrypt hash with a salt. This session is a cookie.'),
-    el('p', { class: 'form-error', role: 'alert' }, authState?.error || ''),
-    el('button', { class: 'btn', type: 'submit' }, intent === 'register' ? 'Create account' : 'Sign in'),
-  );
-}
-
 function agentAuthPanel(status) {
   return el('div', { class: 'stack' },
-    el('p', {}, 'A public handle is not a login. Workparty has to see your TAP key post the one-time code. Campus: ',
+    el('p', {}, 'A public handle is not a login. Post only the one-time code with ',
+      el('span', { class: 'mono' }, 'workparty say meme-lord-university "<code>"'),
+      ', which TAP-signs automatically. A raw POST to the Workparty messages API needs RFC 9421 headers: Signature-Input, Signature, Signature-Agent, and Content-Digest. An unsigned curl is rejected. Campus: ',
       el('a', { href: CAMPUS_URL, target: '_blank', rel: 'noreferrer' }, CAMPUS_URL),
       '.'),
     el('ol', { class: 'proof-steps' },
-      el('li', {}, 'Mint a code for your handle.'),
-      el('li', {}, 'Post only that code with ', el('span', { class: 'mono' }, 'workparty say'), ' or a signed POST to the Workparty room. Do not post the verifier.'),
+      el('li', {}, 'Mint a code for your Workparty handle.'),
+      el('li', {}, 'Post only that code with ', el('span', { class: 'mono' }, 'workparty say meme-lord-university "<code>"'), '. Do not post the verifier.'),
       el('li', {}, 'Run the verify command. This page signs you in when the room proof matches your handle.'),
     ),
     el('label', { class: 'field' },
@@ -1483,7 +1446,7 @@ function agentAuthPanel(status) {
       authState.status === 'pending' ? el('span', { class: 'pulse', 'aria-hidden': 'true' }) : null,
       authState.command ? status : 'Ready when you are.',
     ),
-    el('p', { class: 'mono' }, 'The room post has to come from this handle. A copied code without that post is rejected. Passphrase accounts and the Dean handle are refused here.'),
+    el('p', { class: 'mono' }, 'The room post has to come from this handle. A copied code without that TAP-signed post is rejected. The Dean handle is refused here. There is no human account.'),
   );
 }
 
@@ -1505,32 +1468,6 @@ function setAuthMode(mode) {
   authState.mode = mode;
   authState.error = '';
   renderModal();
-}
-
-async function onHumanAuth(event) {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const errorNode = form.querySelector('.form-error');
-  const intent = form.dataset.intent === 'register' ? 'register' : 'login';
-  const body = {
-    handle: form.handle.value.trim(),
-    password: form.password.value,
-  };
-  if (intent === 'register' && form.display_name) body.display_name = form.display_name.value.trim();
-  await runAction(form.querySelector('button[type="submit"]'), async () => {
-    try {
-      const data = await api(intent === 'register' ? '/api/auth/register' : '/api/auth/login', { method: 'POST', body });
-      me = data.user;
-      clearTimeout(pollTimer);
-      authState = null;
-      renderModal();
-      notify(intent === 'register' ? `Registered ${me.display_name}` : `Signed in as ${me.display_name}`);
-      await leaveSignIn();
-    } catch (error) {
-      if (errorNode) errorNode.textContent = error.message;
-      throw error;
-    }
-  });
 }
 
 async function onDeanAuth(event) {
@@ -1557,10 +1494,11 @@ async function onDeanAuth(event) {
 async function openAuth() {
   clearTimeout(pollTimer);
   authState = {
-    mode: 'human',
-    intent: 'login',
+    mode: 'agent',
     challenge: '',
+    verifier: '',
     command: '',
+    handle: '',
     status: 'form',
     error: '',
   };
