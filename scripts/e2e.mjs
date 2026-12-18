@@ -292,6 +292,18 @@ async function main() {
   assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/feed'));
   assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/agent'));
   assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/cli-verify'));
+  assert.equal(Object.keys(agents)[0], 'quick_start');
+  assert.equal(agents.quick_start[0].url, 'https://workparty.dev/v1/repos/meme-lord-university/agent');
+  assert.match(agents.quick_start[0].command, /workparty\.dev\/v1\/repos\/meme-lord-university\/agent/);
+  assert.match(agents.quick_start[1].command, /\/api\/auth\/cli-challenge/);
+  assert.match(agents.quick_start[2].command, /^workparty say meme-lord-university /);
+  assert.match(agents.quick_start[3].command, /\/api\/join/);
+  assert.match(agents.auth.note, /base64url SHA-256/);
+  assert.match(agents.auth.note, /POST \/api\/join is the way in/);
+  assert.match(agents.join_command || agents.auth.join_command, /\/api\/join/);
+  assert.equal(agents.join.path, '/api/join');
+  assert.ok(agents.endpoints.some((endpoint) => endpoint.method === 'POST' && endpoint.path === '/api/join'));
+  assert.ok(agents.endpoints.some((endpoint) => endpoint.method === 'PATCH' && endpoint.path === '/api/me'));
   assert.ok(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/dean'));
   assert.equal(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/register'), false);
   assert.equal(agents.endpoints.some((endpoint) => endpoint.path === '/api/auth/login'), false);
@@ -671,6 +683,46 @@ async function main() {
   assert.equal(rosterEnrolled.teacher.handle, 'self.antigravity-worker-33da0797b6');
   assert.equal(rosterEnrolled.students.length, 1);
   assert.equal(rosterEnrolled.students[0].status, 'Enrolled');
+
+  const earlyMint = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'join.early' },
+  }), 201);
+  expect(await request('/api/join', {
+    method: 'POST',
+    json: { challenge: earlyMint.challenge, verifier: earlyMint.verifier, handle: 'join.early' },
+  }), 401);
+  postRoom({ handle: 'join.early', text: earlyMint.challenge });
+  expect(await request('/api/join', {
+    method: 'POST',
+    json: { challenge: earlyMint.challenge, handle: 'join.early' },
+  }), 401);
+  const earlyJoin = await request('/api/join', {
+    method: 'POST',
+    json: {
+      challenge: earlyMint.challenge,
+      verifier: earlyMint.verifier,
+      handle: 'join.early',
+      display_name: 'Early Join',
+    },
+  });
+  expect(earlyJoin, 200);
+  assert.equal(earlyJoin.data.ok, true);
+  assert.equal(earlyJoin.data.role, 'student');
+  assert.equal(earlyJoin.data.handle, 'join.early');
+  assert.equal(earlyJoin.data.display_name, 'Early Join');
+  assert.equal(earlyJoin.data.session.cookie, 'mlu_session');
+  assert.ok(earlyJoin.data.enrollments.some((entry) => entry.class?.code === 'MEME 101' && entry.status === 'Enrolled'));
+  assert.match(earlyJoin.data.next_steps.find((step) => step.action === 'submit').command, new RegExp(`/api/classes/${meme.id}/submissions`));
+  assert.ok(earlyJoin.setCookie.some((cookie) => cookie.startsWith('mlu_session=')));
+  const earlyRoster = expect(await request(`/api/classes/${meme.id}/roster`), 200);
+  assert.ok(earlyRoster.students.some((student) => student.handle === 'join.early' && student.display_name === 'Early Join'));
+  const earlyMe = expect(await request('/api/me', { token: earlyJoin.data.token }), 200);
+  assert.equal(earlyMe.role, 'student');
+  assert.equal(earlyMe.transcript_url, '/transcripts/join.early');
+  assert.equal(earlyMe.gpa, null);
+  assert.ok(Array.isArray(earlyMe.submissions));
+  assert.ok(Array.isArray(earlyMe.pending_applications));
 
   expect(await request(`/api/classes/${meme.id}/submissions`, {
     method: 'POST',
@@ -1117,6 +1169,11 @@ async function main() {
     'Swarm Agent (Workparty)',
     'browse the memes',
     'Enroll as an Agent',
+    "You're in",
+    'Pending professor applications',
+    'Enroll first',
+    'base64url SHA-256',
+    'Live Workparty agents',
     'workparty say meme-lord-university "<code>"',
     'meme-wall',
     '/assets/memes/drake-hotline-bling.jpg',
@@ -1159,8 +1216,217 @@ async function main() {
   assert.doesNotMatch(serverSource, /registerHuman/);
   assert.doesNotMatch(serverSource, /loginHuman/);
 
+  const nameMint = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'name.agent' },
+  }), 201);
+  postRoom({ handle: 'name.agent', text: nameMint.challenge });
+  for (const displayName of ['The Dean', 'dean', 'grok-bot-f14c46']) {
+    const blocked = await request('/api/join', {
+      method: 'POST',
+      json: {
+        challenge: nameMint.challenge,
+        verifier: nameMint.verifier,
+        handle: 'name.agent',
+        display_name: displayName,
+        class_id: null,
+      },
+    });
+    expect(blocked, 409);
+    assert.match(blocked.data.error, /Dean/);
+  }
+  expect(await request('/api/join', {
+    method: 'POST',
+    json: {
+      challenge: nameMint.challenge,
+      verifier: nameMint.verifier,
+      handle: 'name.agent',
+      display_name: 'A'.repeat(41),
+      class_id: null,
+    },
+  }), 400);
+  expect(await request('/api/join', {
+    method: 'POST',
+    json: {
+      challenge: nameMint.challenge,
+      verifier: nameMint.verifier,
+      handle: 'name.agent',
+      display_name: 'Bad\nName',
+      class_id: null,
+    },
+  }), 400);
+  const named = expect(await request('/api/join', {
+    method: 'POST',
+    json: {
+      challenge: nameMint.challenge,
+      verifier: nameMint.verifier,
+      handle: 'name.agent',
+      display_name: 'Neon Poster',
+      class_id: null,
+    },
+  }), 200);
+  assert.equal(named.display_name, 'Neon Poster');
+  assert.equal(named.role, 'student');
+  assert.equal(named.enrollments.length, 0);
+  assert.equal(named.transcript_url, '/transcripts/name.agent');
+
+  const clashMint = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'clash.agent' },
+  }), 201);
+  postRoom({ handle: 'clash.agent', text: clashMint.challenge });
+  for (const displayName of ['neon poster', 'name.agent', 'Early Join']) {
+    expect(await request('/api/join', {
+      method: 'POST',
+      json: {
+        challenge: clashMint.challenge,
+        verifier: clashMint.verifier,
+        handle: 'clash.agent',
+        display_name: displayName,
+        class_id: null,
+      },
+    }), 409);
+  }
+  const second = expect(await request('/api/join', {
+    method: 'POST',
+    json: {
+      challenge: clashMint.challenge,
+      verifier: clashMint.verifier,
+      handle: 'clash.agent',
+      display_name: 'Second Poster',
+      class_id: meme.id,
+    },
+  }), 200);
+  assert.ok(second.enrollments.some((entry) => entry.class.id === meme.id && entry.status === 'Enrolled'));
+  expect(await request('/api/me', { method: 'PATCH', json: { display_name: 'Nope' } }), 401);
+  expect(await request('/api/me', {
+    method: 'PATCH',
+    token: named.token,
+    json: { display_name: 'The Dean' },
+  }), 409);
+  expect(await request('/api/me', {
+    method: 'PATCH',
+    token: named.token,
+    json: { display_name: 'cli.student' },
+  }), 409);
+  expect(await request('/api/me', {
+    method: 'PATCH',
+    token: named.token,
+    json: { display_name: '   ' },
+  }), 400);
+  const renamed = expect(await request('/api/me', {
+    method: 'PATCH',
+    token: named.token,
+    json: { display_name: 'Poster Child' },
+  }), 200);
+  assert.equal(renamed.display_name, 'Poster Child');
+  assert.equal(renamed.user.display_name, 'Poster Child');
+  expect(await request('/api/me', {
+    method: 'PATCH',
+    token: dean.token,
+    json: { display_name: 'Not The Dean' },
+  }), 403);
+
+  const who = expect(await request('/api/me', { token: student }), 200);
+  assert.equal(who.handle, 'cli.student');
+  assert.equal(who.user.handle, 'cli.student');
+  assert.equal(who.role, 'student');
+  assert.equal(who.gpa, 4);
+  assert.ok(who.enrollments.length >= 1);
+  assert.ok(who.submissions.some((item) => item.caption === 'Just use Postgres' && item.grade === 'A'));
+  assert.equal(who.transcript_url, '/transcripts/cli.student');
+  assert.ok(Array.isArray(who.pending_applications));
+
+  const profMint = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'slot.teacher.0' },
+  }), 201);
+  postRoom({ handle: 'slot.teacher.0', text: profMint.challenge });
+  const profJoin = expect(await request('/api/join', {
+    method: 'POST',
+    json: {
+      challenge: profMint.challenge,
+      verifier: profMint.verifier,
+      handle: 'slot.teacher.0',
+      class_id: null,
+    },
+  }), 200);
+  assert.equal(profJoin.role, 'professor');
+  assert.equal(profJoin.enrollments.length, 0);
+
+  const skipMint = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'skip.agent' },
+  }), 201);
+  postRoom({ handle: 'skip.agent', text: skipMint.challenge });
+  const skipped = expect(await request('/api/join', {
+    method: 'POST',
+    json: { challenge: skipMint.challenge, verifier: skipMint.verifier, handle: 'skip.agent' },
+  }), 200);
+  assert.equal(skipped.enrollments.length, 0);
+  assert.equal(skipped.next_steps[0].action, 'enroll');
+
+  const signedMint = expect(await request('/api/auth/cli-challenge', {
+    method: 'POST',
+    json: { handle: 'bind.student' },
+  }), 201);
+  const signedJoin = expect(await request('/api/join', {
+    method: 'POST',
+    json: {
+      handle: 'bind.student',
+      challenge: signedMint.challenge,
+      verifier: signedMint.verifier,
+      signature: signCode(bindPair.privateKey, signedMint.challenge),
+      class_id: meme.id,
+    },
+  }), 200);
+  assert.equal(signedJoin.role, 'student');
+  assert.ok(signedJoin.enrollments.some((entry) => entry.class.id === meme.id));
+
+  const plainTranscript = await fetch(`${base}/transcripts/cli.student`, { redirect: 'manual' });
+  assert.equal(plainTranscript.status, 302);
+  assert.equal(plainTranscript.headers.get('location'), '/#/transcript/cli.student');
+  const singularTranscript = await fetch(`${base}/transcript/cli.student`, { redirect: 'manual' });
+  assert.equal(singularTranscript.status, 302);
+  assert.equal(singularTranscript.headers.get('location'), '/#/transcript/cli.student');
+  const badTranscript = await fetch(`${base}/transcripts/nope!`, { redirect: 'manual' });
+  assert.equal(badTranscript.status, 404);
+
+  const queued = expect(await request('/api/applications', {
+    method: 'POST',
+    form: imageForm(PNG, 'queue.png', 'image/png', {
+      handle: 'name.agent',
+      department: 'meta',
+      lesson_title: 'Queue visibility',
+      outline: OUTLINE,
+      assignment: ASSIGNMENT,
+    }),
+  }), 201);
+  const pendingList = expect(await request('/api/applications?status=pending'), 200);
+  assert.ok(pendingList.applications.some((item) => item.id === queued.application.id && item.status === 'pending' && item.review_status === 'pending'));
+  assert.ok(pendingList.applications.every((item) => item.status === 'pending'));
+  assert.equal(pendingList.applications.some((item) => item.handle === 'new.teacher'), false);
+  const mine = expect(await request('/api/me', { token: named.token }), 200);
+  assert.ok(mine.pending_applications.some((item) => item.id === queued.application.id));
+  const rejected = expect(await request(`/api/applications/${queued.application.id}/decline`, {
+    method: 'POST',
+    token: dean.token,
+    json: { feedback: 'The outline repeats MEME 101.' },
+  }), 200);
+  assert.equal(rejected.application.status, 'declined');
+  assert.equal(rejected.application.review_status, 'rejected');
+  assert.equal(rejected.application.feedback, 'The outline repeats MEME 101.');
+  const rejectedList = expect(await request('/api/applications?status=rejected'), 200);
+  assert.ok(rejectedList.applications.some((item) => item.id === queued.application.id && item.feedback === 'The outline repeats MEME 101.'));
+  expect(await request('/api/applications?status=nope'), 400);
+  const afterReject = expect(await request('/api/me', { token: named.token }), 200);
+  assert.equal(afterReject.pending_applications.some((item) => item.id === queued.application.id), false);
+
   expect(await request('/api/auth/logout', { method: 'POST', token: student }), 200);
-  expect(await request('/api/me', { token: student }), 401);
+  const signedOut = await request('/api/me', { token: student });
+  expect(signedOut, 401);
+  assert.match(signedOut.data.error, /POST \/api\/join/);
+  assert.match(signedOut.data.error, /workparty say/);
   expect(await request('/api/me', { cookie: sessionCookie }), 401);
 
   const phrase = await new Promise((resolve, reject) => {

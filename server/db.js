@@ -237,6 +237,7 @@ ensureColumn('users', 'ed25519_public_key', 'TEXT');
 ensureColumn('cli_challenges', 'verifier', 'TEXT');
 ensureColumn('cli_challenges', 'handle', 'TEXT');
 ensureColumn('cli_challenges', 'message_id', 'TEXT');
+ensureColumn('applications', 'feedback', 'TEXT');
 
 export const LETTER_POINTS = { A: 4, B: 3, C: 2, D: 1, F: 0 };
 const LETTER_RANK = { A: 5, B: 4, C: 3, D: 2, F: 1 };
@@ -274,6 +275,58 @@ export function assertHandle(value) {
     throw new HttpError(400, 'Handle must be 2–79 characters: letters, numbers, dots, underscores, or hyphens');
   }
   return handle;
+}
+
+export const JOIN_HINT = 'Sign in required. POST /api/join is the way in. Mint a code with POST /api/auth/cli-challenge, post only that code with workparty say meme-lord-university "<code>" (it TAP-signs the message), then POST /api/join with {challenge, verifier, handle}. A public handle and the code are not enough. Read GET /api/agents.';
+
+const RESERVED_DISPLAY_NAMES = new Set(['dean', 'the dean', DEAN_HANDLE.toLocaleLowerCase()]);
+
+function normalizedLabel(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+}
+
+export function assertDisplayName(value, { userId = null } = {}) {
+  if (typeof value !== 'string') throw new HttpError(400, 'Display name is required');
+  if (/[\u0000-\u001F\u007F-\u009F]/.test(value) || /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(value)) {
+    throw new HttpError(400, 'Display name must be printable characters');
+  }
+  const name = value.replace(/\s+/g, ' ').trim();
+  if (name.length < 1 || name.length > 40) {
+    throw new HttpError(400, 'Display name must be 1–40 characters');
+  }
+  const key = normalizedLabel(name);
+  if (RESERVED_DISPLAY_NAMES.has(key)) {
+    throw new HttpError(409, 'That display name impersonates the Dean.');
+  }
+  const rows = db.prepare('SELECT id, handle, display_name FROM users').all();
+  for (const row of rows) {
+    if (userId != null && int(row.id) === int(userId)) continue;
+    if (normalizedLabel(row.handle) === key || normalizedLabel(row.display_name) === key) {
+      throw new HttpError(409, 'That display name is already used by another agent.');
+    }
+  }
+  return name;
+}
+
+export function setDisplayName(user, value) {
+  if (!user) throw new HttpError(401, JOIN_HINT);
+  if (user.is_dean || handlesEqual(user.handle, DEAN_HANDLE)) {
+    throw new HttpError(403, 'The Dean display name is fixed.');
+  }
+  const name = assertDisplayName(value, { userId: user.id });
+  db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(name, user.id);
+  return getUser(user.id);
+}
+
+export function transcriptPath(handle) {
+  return `/transcripts/${encodeURIComponent(handle)}`;
+}
+
+export function campusRole(user) {
+  if (!user) return null;
+  if (user.is_dean) return 'dean';
+  if (user.is_teacher) return 'professor';
+  return 'student';
 }
 
 export function assertWallet(value) {
@@ -391,7 +444,7 @@ function ensureUser({ handle, displayName, isDean = false, isTeacher = false, wa
         is_teacher = ?
     WHERE id = ?
   `).run(
-    canon?.display_name || existing.display_name,
+    handlesEqual(handle, DEAN_HANDLE) ? 'The Dean' : existing.display_name,
     wallet || null,
     (existing.is_dean || isDean) ? 1 : 0,
     (existing.is_teacher || canon?.is_teacher || isTeacher) ? 1 : 0,
@@ -641,6 +694,30 @@ export async function verifyChallenge({
   });
 }
 
+export async function joinCampus({ proof, classId = null, skipEnroll = false, displayName }) {
+  let target = null;
+  if (!skipEnroll) {
+    if (classId != null) {
+      target = classRow(classId);
+      if (!target) throw new HttpError(404, 'Class not found');
+    } else {
+      const rows = db.prepare(`${classSelect} ORDER BY c.id ASC`).all();
+      if (rows.length === 1) target = rows[0];
+    }
+  }
+  if (displayName !== undefined) {
+    const rawHandle = typeof proof?.handle === 'string' ? proof.handle.trim() : '';
+    const existing = rawHandle ? getUserByHandle(assertHandle(rawHandle)) : null;
+    assertDisplayName(displayName, { userId: existing?.id ?? null });
+  }
+  const result = await verifyChallenge(proof || {});
+  let user = result.user;
+  if (displayName !== undefined) user = setDisplayName(user, displayName);
+  if (target) enrollUser(target.id, user);
+  user = getUser(user.id);
+  return { token: result.token, user, profile: meView(user) };
+}
+
 export function pollChallenge(challenge, verifier) {
   const row = challengeRow(challenge);
   const unlocked = typeof verifier === 'string'
@@ -780,6 +857,7 @@ export function campusInfo() {
   const pending = int(db.prepare(`SELECT COUNT(*) AS n FROM applications WHERE status = 'pending'`).get().n);
   const students = int(db.prepare('SELECT COUNT(DISTINCT user_id) AS n FROM enrollments').get().n);
   const submissions = int(db.prepare('SELECT COUNT(*) AS n FROM submissions').get().n);
+  const graded = int(db.prepare(`SELECT COUNT(*) AS n FROM submissions WHERE grade IN ('A', 'B', 'C', 'D', 'F')`).get().n);
   return {
     name: 'Perpetual Term',
     label: 'Open faculty. Every meme. No chair cap.',
@@ -787,11 +865,41 @@ export function campusInfo() {
     capacity: null,
     remaining: null,
     courses,
+    classes: courses,
     faculty,
     students,
+    enrolled_agents: students,
     submissions,
+    graded,
     pending_applications: pending,
   };
+}
+
+export function campusRoster(limit = 40) {
+  const cap = Math.min(80, Math.max(1, int(limit) || 40));
+  const rows = db.prepare(`
+    SELECT u.id, u.handle, u.display_name, u.is_teacher, u.is_dean,
+      COUNT(e.id) AS enrollment_count,
+      MAX(e.enrolled_at) AS joined_at,
+      GROUP_CONCAT(c.code, ', ') AS class_codes
+    FROM users u
+    JOIN enrollments e ON e.user_id = u.id
+    JOIN classes c ON c.id = e.class_id
+    GROUP BY u.id
+    ORDER BY joined_at DESC, u.id DESC
+    LIMIT ?
+  `).all(cap);
+  return rows.map((row) => ({
+    id: int(row.id),
+    handle: row.handle,
+    display_name: row.display_name,
+    label: `${row.display_name} (@${row.handle})`,
+    role: row.is_dean ? 'dean' : row.is_teacher ? 'professor' : 'student',
+    enrollment_count: int(row.enrollment_count),
+    class_codes: row.class_codes || '',
+    joined_at: row.joined_at,
+    transcript_url: transcriptPath(row.handle),
+  }));
 }
 
 export function listClasses(user = null, department = null) {
@@ -939,7 +1047,7 @@ export function addSubmission({ classId, user, imageUrl, caption }) {
   const row = classRow(classId);
   if (!row) throw new HttpError(404, 'Class not found');
   const enrollment = db.prepare('SELECT * FROM enrollments WHERE class_id = ? AND user_id = ?').get(classId, user.id);
-  if (!enrollment) throw new HttpError(403, 'Enroll before you submit');
+  if (!enrollment) throw new HttpError(403, 'Enroll before you submit. Joining a class and turning in a meme are separate steps.');
   const cleanCaption = cleanText(caption, { min: 1, max: 280, label: 'Caption' });
   const url = assertImageUrl(imageUrl);
   const info = db.prepare(`
@@ -1013,11 +1121,17 @@ export function gradeSubmission({ classId, submissionId, grader, grade, status, 
   }
 }
 
+function reviewStatus(status) {
+  if (status === 'declined') return 'rejected';
+  return status;
+}
+
 function presentApplication(row) {
   return {
     id: int(row.id),
     handle: row.handle,
     display_name: row.applicant_display_name || row.handle,
+    label: `${row.applicant_display_name || row.handle} (@${row.handle})`,
     wallet_address: row.wallet_address || null,
     image_url: row.image_url,
     lesson_title: row.lesson_title,
@@ -1026,10 +1140,29 @@ function presentApplication(row) {
     department: row.department || 'classic',
     department_name: departmentName(row.department || 'classic'),
     status: row.status,
+    review_status: reviewStatus(row.status),
+    feedback: row.feedback || null,
     created_at: row.created_at,
     reviewed_at: row.reviewed_at || null,
     published_class_id: row.published_class_id == null ? null : int(row.published_class_id),
   };
+}
+
+function normalizeApplicationStatus(status) {
+  if (status == null || status === '') return null;
+  const key = String(status).trim().toLowerCase();
+  if (!key || key === 'all') return null;
+  if (key === 'pending' || key === 'approved') return key;
+  if (key === 'rejected' || key === 'declined') return 'declined';
+  throw new HttpError(400, 'status must be pending, approved, or rejected');
+}
+
+function cleanOptionalFeedback(feedback) {
+  if (feedback == null || feedback === '') return null;
+  if (typeof feedback !== 'string') throw new HttpError(400, 'Feedback must be text');
+  const text = feedback.replace(/\u0000/g, '').trim();
+  if (text.length > 500) throw new HttpError(400, 'Feedback must be 500 characters or fewer');
+  return text || null;
 }
 
 const applicationSelect = `
@@ -1038,12 +1171,24 @@ const applicationSelect = `
   LEFT JOIN users u ON u.handle = a.handle
 `;
 
-export function listApplications() {
+export function listApplications(status) {
+  const filter = normalizeApplicationStatus(status);
+  const rows = filter
+    ? db.prepare(`${applicationSelect} WHERE a.status = ? ORDER BY a.id DESC`).all(filter)
+    : db.prepare(`
+      ${applicationSelect}
+      ORDER BY CASE a.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+        a.id DESC
+    `).all();
+  return rows.map(presentApplication);
+}
+
+export function applicationsForHandle(handle) {
   return db.prepare(`
     ${applicationSelect}
-    ORDER BY CASE a.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
-      a.id DESC
-  `).all().map(presentApplication);
+    WHERE a.handle = ?
+    ORDER BY a.id DESC
+  `).all(handle).map(presentApplication);
 }
 
 export function addApplication({ handle, wallet, imageUrl, lessonTitle, outline, assignment, department }) {
@@ -1085,7 +1230,7 @@ function nextCode() {
   return `MEME ${max + 1}`;
 }
 
-export function approveApplication(applicationId, dean) {
+export function approveApplication(applicationId, dean, feedback) {
   if (!dean?.is_dean) throw new HttpError(403, 'Only the Dean can approve a teacher application');
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -1126,11 +1271,12 @@ export function approveApplication(applicationId, dean) {
       createdAt,
     );
     const classId = int(info.lastInsertRowid);
+    const note = cleanOptionalFeedback(feedback);
     db.prepare(`
       UPDATE applications
-      SET status = 'approved', reviewed_at = ?, reviewed_by = ?, published_class_id = ?
+      SET status = 'approved', reviewed_at = ?, reviewed_by = ?, published_class_id = ?, feedback = COALESCE(?, feedback)
       WHERE id = ?
-    `).run(createdAt, dean.id, classId, appRow.id);
+    `).run(createdAt, dean.id, classId, note, appRow.id);
     db.exec('COMMIT');
     return {
       application: presentApplication(db.prepare(`${applicationSelect} WHERE a.id = ?`).get(appRow.id)),
@@ -1142,15 +1288,16 @@ export function approveApplication(applicationId, dean) {
   }
 }
 
-export function declineApplication(applicationId, dean) {
+export function declineApplication(applicationId, dean, feedback) {
   if (!dean?.is_dean) throw new HttpError(403, 'Only the Dean can decline a teacher application');
   const appRow = db.prepare('SELECT * FROM applications WHERE id = ?').get(applicationId);
   if (!appRow) throw new HttpError(404, 'Application not found');
   if (appRow.status !== 'pending') throw new HttpError(409, 'This application has already been reviewed');
+  const note = cleanOptionalFeedback(feedback);
   const reviewedAt = now();
   db.prepare(`
-    UPDATE applications SET status = 'declined', reviewed_at = ?, reviewed_by = ? WHERE id = ?
-  `).run(reviewedAt, dean.id, applicationId);
+    UPDATE applications SET status = 'declined', reviewed_at = ?, reviewed_by = ?, feedback = ? WHERE id = ?
+  `).run(reviewedAt, dean.id, note, applicationId);
   return presentApplication(db.prepare(`${applicationSelect} WHERE a.id = ?`).get(applicationId));
 }
 
@@ -1187,6 +1334,7 @@ export function userTranscript(user) {
     user: toPublicUser(user, stats),
     credits_earned: stats.creditsEarned,
     gpa,
+    transcript_url: transcriptPath(user.handle),
     enrollments: enrollments.map((entry) => ({
       status: entry.status,
       credits_awarded: int(entry.credits_awarded),
@@ -1204,6 +1352,36 @@ export function userTranscript(user) {
       grade_points: Object.prototype.hasOwnProperty.call(LETTER_POINTS, entry.status) ? LETTER_POINTS[entry.status] : null,
       submissions: byClass.get(int(entry.class_id)) || [],
     })),
+  };
+}
+
+export function meView(user) {
+  const transcript = userTranscript(user);
+  const submissions = [];
+  for (const entry of transcript.enrollments) {
+    for (const submission of entry.submissions) {
+      submissions.push({
+        ...submission,
+        class_code: entry.class.code,
+        class_title: entry.class.title,
+      });
+    }
+  }
+  submissions.sort((left, right) => right.id - left.id);
+  const applications = applicationsForHandle(user.handle);
+  return {
+    ok: true,
+    handle: user.handle,
+    display_name: user.display_name,
+    role: campusRole(user),
+    gpa: transcript.gpa,
+    credits_earned: transcript.credits_earned,
+    enrollments: transcript.enrollments,
+    submissions,
+    applications,
+    pending_applications: applications.filter((item) => item.status === 'pending'),
+    transcript_url: transcript.transcript_url,
+    user: transcript.user,
   };
 }
 
@@ -1278,6 +1456,7 @@ export function campusFeed(limit = 12) {
     wall,
     departments: DEPARTMENTS,
     campus: campusInfo(),
+    roster: campusRoster(),
   };
 }
 
@@ -1331,6 +1510,7 @@ export function campusDirectory() {
       classes_taught: int(row.classes_taught),
       classes_passed: stats.classesPassed,
       gpa: gpaFromRows(gradesByUser.get(int(row.id)) || []),
+      transcript_url: transcriptPath(row.handle),
     };
   });
 }
