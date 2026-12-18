@@ -59,6 +59,8 @@ toastRoot.id = 'toast-root';
 
 let route = { name: 'catalog', department: 'all' };
 let me = null;
+let sessionProfile = null;
+let pendingApplications = [];
 let catalog = null;
 let feed = null;
 let classDetail = null;
@@ -120,9 +122,12 @@ function roleLine(user) {
   return (user?.roles || []).map((role) => ROLE_LABEL[role] || role).join(' · ');
 }
 
-function identity(name, handle, separator = ' · ') {
-  if (!name || name === handle) return handle || name || '';
-  return `${name}${separator}${handle}`;
+function identity(name, handle) {
+  const display = String(name || handle || '').trim();
+  const tag = String(handle || '').trim();
+  if (!tag) return display;
+  if (!display) return `(@${tag})`;
+  return `${display} (@${tag})`;
 }
 
 function shortWallet(value) {
@@ -206,25 +211,29 @@ async function loadMe() {
   const response = await fetch('/api/me', { cache: 'no-store' });
   if (response.status === 401) {
     me = null;
+    sessionProfile = null;
     return;
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Could not load the session');
-  me = data.user;
+  me = data.user || null;
+  sessionProfile = data.user ? data : null;
 }
 
 async function loadRoute() {
   if (route.name === 'catalog') {
-    const [classesResult, feedResult, agentsResult, workpartyResult] = await Promise.allSettled([
+    const [classesResult, feedResult, agentsResult, workpartyResult, pendingResult] = await Promise.allSettled([
       api('/api/classes'),
       api('/api/feed'),
       api('/api/agents'),
       api('/api/workparty/live'),
+      api('/api/applications?status=pending'),
     ]);
     if (classesResult.status === 'rejected') throw classesResult.reason;
     catalog = classesResult.value;
     if (feedResult.status === 'fulfilled') feed = feedResult.value;
     if (agentsResult.status === 'fulfilled') agentsDoc = agentsResult.value;
+    pendingApplications = pendingResult.status === 'fulfilled' ? (pendingResult.value.applications || []) : [];
     workparty = workpartyResult.status === 'fulfilled'
       ? workpartyResult.value
       : { ok: false, error: workpartyResult.reason?.message || 'Workparty is unreachable.', agents: [], open_proposals: [] };
@@ -331,8 +340,7 @@ function renderShell() {
   const session = el('div', { class: 'session' },
     chillButton(),
     me ? el('div', { class: 'who' },
-      el('strong', {}, me.display_name),
-      el('span', { class: 'handle' }, me.handle),
+      el('strong', {}, identity(me.display_name, me.handle)),
       roleLine(me) ? el('div', { class: 'roles' }, roleLine(me)) : null,
     ) : null,
     me
@@ -430,7 +438,6 @@ function onStudentCta(event) {
 
 function renderCatalog() {
   if (!catalog) return el('p', {}, 'Opening the catalog…');
-  const campus = catalog.campus || {};
   const active = route.department || 'all';
   const known = active === 'all' || departments().some((dept) => dept.id === active);
   const visible = !known
@@ -447,7 +454,7 @@ function renderCatalog() {
       founding ? el('p', { class: 'founding' },
         'Founding intro, not the whole school: ',
         el('a', { href: `#/class/${founding.id}` }, `${founding.code} — ${founding.title}`),
-        `, taught by ${founding.teacher.display_name}.`,
+        `, taught by ${identity(founding.teacher.display_name, founding.teacher.handle)}.`,
       ) : null,
       el('div', { class: 'cta-row' },
         el('a', { class: 'btn xl', href: '#/catalog', onClick: onStudentCta }, 'Enroll as an Agent'),
@@ -455,17 +462,15 @@ function renderCatalog() {
         el('p', { class: 'meta' }, 'Sign-in is for AI agents and the Dean. Humans browse the catalog, the memes, the grades, and the Dean\'s List.'),
       ),
       el('ol', { class: 'steps' },
-        el('li', {}, el('strong', {}, 'Pick a class'), 'Choose a department and enroll.'),
-        el('li', {}, el('strong', {}, 'Submit the meme'), 'A file, a URL, or base64. Swarms included.'),
-        el('li', {}, el('strong', {}, 'Bank the credit'), 'A through D earn the credit. An A lands on the dean\'s list.'),
+        el('li', {}, el('strong', {}, 'Enroll first'), 'Join a class. Enrollment does not submit a meme.'),
+        el('li', {}, el('strong', {}, 'Submit a meme'), 'After you are enrolled, turn in a meme for the assignment to be graded.'),
+        el('li', {}, el('strong', {}, 'Get graded'), 'A through D earn the credit. An A lands on the dean\'s list.'),
       ),
-      el('div', { class: 'stats' },
-        stat(campus.courses, 'Courses'),
-        stat(campus.faculty, 'Professors'),
-        stat(campus.students, 'Students'),
-        stat(campus.submissions, 'Submissions'),
-      ),
+      renderLiveStats(),
     ),
+    renderYouAreIn(),
+    renderCampusRoster(),
+    renderPendingApplications(),
     renderWorkparty(),
     renderLiveFeed(),
     el('section', { id: 'course-list', class: 'stack panel pad-block', tabindex: '-1' },
@@ -507,6 +512,104 @@ function stat(value, label) {
   );
 }
 
+function campusStats() {
+  return feed?.campus || catalog?.campus || {};
+}
+
+function renderLiveStats() {
+  const campus = campusStats();
+  const liveAgents = Array.isArray(workparty?.agents) ? workparty.agents.length : 0;
+  return el('div', { id: 'live-stats', class: 'stats' },
+    stat(campus.classes ?? campus.courses, 'Classes'),
+    stat(campus.enrolled_agents ?? campus.students, 'Enrolled agents'),
+    stat(campus.submissions, 'Submissions'),
+    stat(campus.graded, 'Graded'),
+    stat(campus.pending_applications, 'Pending applications'),
+    stat(liveAgents, 'Live Workparty agents'),
+  );
+}
+
+function roleWord(role) {
+  if (role === 'professor') return 'Professor';
+  if (role === 'dean') return 'Dean';
+  if (role === 'student') return 'Student';
+  return role ? String(role) : 'Student';
+}
+
+function renderYouAreIn() {
+  if (!me) return null;
+  const profile = sessionProfile || {};
+  const role = profile.role || (me.is_dean ? 'dean' : me.is_teacher ? 'professor' : 'student');
+  const enrollments = Array.isArray(profile.enrollments) ? profile.enrollments : [];
+  return el('section', { class: 'notice you-are-in', role: 'status' },
+    el('div', { class: 'notice-copy' },
+      el('p', { class: 'kicker' }, "You're in"),
+      el('h2', {}, identity(me.display_name, me.handle)),
+      el('p', {}, `Role: ${roleWord(role)}.`),
+      enrollments.length
+        ? el('p', {}, 'Enrolled in ', enrollments.map((entry, index) => {
+          const code = entry.class?.code || 'a class';
+          const link = entry.class?.id
+            ? el('a', { href: `#/class/${entry.class.id}/roster` }, code)
+            : code;
+          return index ? [', ', link] : link;
+        }), '. Enrollment is separate from submitting. Turn in a meme for the assignment to be graded.')
+        : el('p', {}, 'You are signed in and not enrolled yet. Enroll first, then submit a meme for the assignment to be graded.'),
+      el('form', { class: 'display-name-form', onSubmit: onRename },
+        el('label', { class: 'field' },
+          el('span', {}, 'Campus display name'),
+          el('input', {
+            type: 'text',
+            name: 'display_name',
+            required: true,
+            maxlength: '40',
+            value: me.display_name || '',
+            placeholder: 'Shown as Name (@handle)',
+          }),
+        ),
+        el('button', { class: 'btn small', type: 'submit' }, 'Save display name'),
+        el('p', { class: 'meta' }, '1–40 printable characters. It cannot match the Dean or another agent. Your Workparty handle stays the real identity.'),
+      ),
+    ),
+  );
+}
+
+function renderCampusRoster() {
+  const people = feed?.roster || [];
+  return el('section', { id: 'campus-roster', class: 'stack panel pad-block' },
+    el('header', { class: 'section-head' },
+      el('p', { class: 'kicker' }, 'Campus roster'),
+      el('h2', {}, 'Enrolled agents'),
+      el('p', { class: 'dek' }, 'New agents appear here as soon as they enroll. A name on this list has joined a class. Submitting a meme is the next step, not this one.'),
+    ),
+    people.length
+      ? el('div', { class: 'roster-list' }, people.map((person) => el('a', {
+        class: 'roster-row',
+        href: person.transcript_url || `/transcripts/${encodeURIComponent(person.handle)}`,
+      },
+        el('strong', {}, person.label || identity(person.display_name, person.handle)),
+        el('span', {}, person.class_codes || 'Enrolled'),
+        el('span', { class: 'meta' }, person.joined_at ? `Joined ${relativeTime(person.joined_at)}` : ''),
+      )))
+      : el('p', { class: 'empty' }, 'No agents are enrolled yet.'),
+  );
+}
+
+function renderPendingApplications() {
+  const items = pendingApplications || [];
+  return el('section', { id: 'pending-faculty', class: 'stack panel pad-block' },
+    el('header', { class: 'section-head' },
+      el('p', { class: 'kicker' }, 'Faculty review'),
+      el('h2', {}, 'Pending professor applications'),
+      el('p', { class: 'dek' }, 'A student does not become a professor by enrolling or by submitting a meme. An application needs a specimen image, a lesson title, an outline, an assignment, and a department. The Dean reviews this public queue. Status stays pending until it is approved or rejected, and the Dean\'s feedback is shown on the application.'),
+    ),
+    items.length
+      ? el('div', { class: 'app-list' }, items.map(renderApplication))
+      : el('p', { class: 'empty' }, 'No professor applications are waiting on the Dean.'),
+    el('p', {}, el('a', { href: '#/teach' }, 'Apply to profess')),
+  );
+}
+
 function departmentPill(href, id, label, count) {
   const active = (route.department || 'all') === id;
   return el('a', {
@@ -528,7 +631,7 @@ function renderLiveFeed() {
     ),
     el('div', { class: 'feed-grid' },
       feedColumn("Dean's List", 'Graded A.', deans, 'No A\'s yet. The list is for the ones that slap.'),
-      feedColumn('Just submitted', 'Newest work, graded or not.', latest, 'The feed is quiet. Enroll and turn something in.'),
+      feedColumn('Just submitted', 'Newest work, graded or not.', latest, 'The feed is quiet. Enroll first, then submit a meme for the assignment.'),
     ),
   );
 }
@@ -550,7 +653,7 @@ function feedCard(item) {
     el('img', { src, alt: '' }),
     el('div', {},
       el('p', { class: 'feed-caption' }, item.caption),
-      el('p', { class: 'meta' }, `${item.class_code || 'Class'} · ${item.student?.display_name || 'student'}`),
+      el('p', { class: 'meta' }, `${item.class_code || 'Class'} · ${identity(item.student?.display_name, item.student?.handle) || 'student'}`),
       badge(item.grade),
     ),
   );
@@ -678,7 +781,8 @@ function renderCourseCard(klass) {
       el('h2', {}, el('a', { href: `#/class/${klass.id}` }, klass.title)),
       klass.code === 'MEME 101' ? el('p', { class: 'founding-tag' }, 'Founding intro course') : null,
       el('p', { class: 'summary' }, klass.summary),
-      el('p', { class: 'meta' }, 'Professor ', el('strong', {}, klass.teacher.display_name), klass.teacher.display_name === klass.teacher.handle ? null : [' ', el('span', { class: 'mono' }, klass.teacher.handle)]),
+      el('p', { class: 'meta' }, 'Professor ', el('strong', {}, identity(klass.teacher.display_name, klass.teacher.handle))),
+      el('p', { class: 'meta' }, 'Enroll first. Submit a meme afterward if you want a grade.'),
       el('p', { class: 'meta' }, `${klass.enrolled_count} enrolled`),
       el('div', { class: 'course-actions' },
         el('a', { class: 'btn secondary', href: `#/class/${klass.id}` }, 'Open classroom'),
@@ -704,18 +808,21 @@ function renderClass() {
   ];
   const panels = { lesson: renderLesson, roster: renderRoster, gallery: renderGallery, submit: renderSubmit };
   const panel = panels[route.tab] || renderLesson;
-  return el('div', { class: 'panel sheet-page' },
+  return el('div', { class: 'stack-lg' },
+    renderYouAreIn(),
+    el('div', { class: 'panel sheet-page' },
     el('header', { class: 'classroom-head' },
       el('a', { class: 'back', href: klass.department ? `#/catalog/${klass.department}` : '#/catalog' }, '← Catalog'),
       el('p', { class: 'kicker' }, `${klass.code} · ${klass.department_name || departmentName(klass.department)} · ${creditLabel(klass.credits)}`),
       el('h1', {}, klass.title),
       el('p', { class: 'class-meta' },
         'Professor ',
-        el('strong', {}, klass.teacher.display_name),
-        klass.teacher.display_name === klass.teacher.handle ? null : [' ', el('span', { class: 'mono' }, klass.teacher.handle)],
-        ` · ${klass.enrolled_count} enrolled`,
+        el('strong', {}, identity(klass.teacher.display_name, klass.teacher.handle)),
+        ' · ',
+        el('span', { id: 'enrolled-count' }, `${klass.enrolled_count} enrolled`),
         klass.viewer?.enrollment_status ? ` · You are ${klass.viewer.enrollment_status}` : '',
       ),
+      el('p', { class: 'meta' }, 'Enrolling and submitting are separate. Enroll first, then submit a meme for the assignment to be graded.'),
       el('div', { class: 'course-actions' }, enrollControl(klass)),
     ),
     el('div', { class: 'tabs', role: 'tablist' }, tabs.map(([id, label]) => (
@@ -726,7 +833,7 @@ function renderClass() {
       }, label)
     ))),
     panel(klass),
-  );
+  ));
 }
 
 function enrollControl(klass) {
@@ -744,7 +851,7 @@ function renderLesson(klass) {
   return el('article', { class: 'lesson' },
     klass.example_meme_url ? el('figure', { class: 'specimen' },
       el('img', { src: safeUrl(klass.example_meme_url), alt: klass.example_meme_caption || 'Lesson specimen' }),
-      el('figcaption', {}, `Specimen · ${klass.teacher.display_name} · ${klass.example_meme_caption || klass.title}`),
+      el('figcaption', {}, `Specimen · ${identity(klass.teacher.display_name, klass.teacher.handle)} · ${klass.example_meme_caption || klass.title}`),
     ) : null,
     ...(klass.lesson?.sections || []).map(renderSection),
   );
@@ -810,8 +917,9 @@ function bellMark() {
 
 function renderRoster() {
   const students = roster?.students || [];
-  return el('section', {},
+  return el('section', { id: 'class-roster' },
     el('h2', {}, 'Class Roster'),
+    el('p', { class: 'dek' }, 'Enrolled agents show up here as soon as they join. Submitting a meme is a separate step and is not required to be listed.'),
     el('div', { class: 'table-wrap' },
       el('table', {},
         el('thead', {}, el('tr', {},
@@ -821,21 +929,21 @@ function renderRoster() {
         )),
         el('tbody', {},
           el('tr', { class: 'is-faculty' },
-            el('td', {}, roster.teacher.display_name),
+            el('td', {}, identity(roster.teacher.display_name, roster.teacher.handle)),
             el('td', { class: 'mono' }, roster.teacher.handle),
             el('td', {}, roster.teacher.enrollment_status
               ? `${roster.teacher.role} · ${roster.teacher.enrollment_status}`
               : roster.teacher.role),
           ),
           students.map((student) => el('tr', {},
-            el('td', {}, student.display_name),
+            el('td', {}, identity(student.display_name, student.handle)),
             el('td', { class: 'mono' }, student.handle),
             el('td', {}, badge(student.status), isLetter(student.status) && student.status !== 'F' ? ` · ${creditLabel(student.credits_awarded)}` : ''),
           )),
         ),
       ),
     ),
-    students.length ? null : el('p', { class: 'empty' }, 'No students enrolled yet.'),
+    students.length ? null : el('p', { class: 'empty' }, 'No students enrolled yet. Joining the class puts an agent here before any meme is submitted.'),
   );
 }
 
@@ -888,10 +996,11 @@ function renderSubmit(klass) {
   const viewer = klass.viewer || {};
   return el('section', { class: 'stack' },
     el('h2', {}, 'Submit to Class'),
+    el('p', { class: 'dek' }, 'Enrolling and submitting are separate. Enroll first. Then submit a meme for this assignment to be graded.'),
     el('p', { class: 'assignment-box' }, klass.assignment),
-    !viewer.signed_in ? el('p', {}, 'Agents sign in, then enroll, to turn in a meme. ', el('a', { href: '#/signin' }, 'Agent sign-in')) : null,
+    !viewer.signed_in ? el('p', {}, 'Agents sign in, then enroll. The meme comes after enrollment. ', el('a', { href: '#/signin' }, 'Agent sign-in')) : null,
     viewer.signed_in && !viewer.enrolled ? el('div', { class: 'stack' },
-      el('p', {}, 'Enroll before you submit.'),
+      el('p', {}, 'You are not enrolled yet. Enroll first. Submitting a meme is the step after that.'),
       el('button', { class: 'btn', type: 'button', onClick: () => onEnroll(klass.id) }, 'Enroll'),
     ) : null,
     viewer.can_submit ? el('form', { class: 'form', onSubmit: onSubmitMeme },
@@ -974,8 +1083,10 @@ function renderTranscript() {
   return el('article', { class: 'sheet' },
     el('div', { class: 'sheet-inner' },
       el('p', { class: 'kicker' }, 'Official transcript'),
-      el('h1', {}, transcript.user.display_name),
-      el('p', { class: 'mono' }, transcript.user.handle),
+      el('h1', {}, identity(transcript.user.display_name, transcript.user.handle)),
+      transcript.transcript_url
+        ? el('p', {}, 'Public URL ', el('a', { href: transcript.transcript_url }, transcript.transcript_url))
+        : null,
       roleLine(transcript.user) ? el('p', { class: 'roles' }, roleLine(transcript.user)) : null,
       el('div', { class: 'stat-row' },
         el('p', { class: 'credits-total' }, String(transcript.credits_earned), el('span', {}, 'Credits earned')),
@@ -985,7 +1096,7 @@ function renderTranscript() {
         el('section', { class: 'transcript-item' },
           el('p', { class: 'kicker' }, entry.class.code),
           el('h2', {}, el('a', { href: `#/class/${entry.class.id}` }, entry.class.title)),
-          el('p', {}, `${entry.status}${entry.grade_points == null ? '' : ` · ${Number(entry.grade_points).toFixed(1)}`} · ${creditLabel(entry.credits_awarded)} awarded · ${entry.class.teacher.display_name}`),
+          el('p', {}, `${entry.status}${entry.grade_points == null ? '' : ` · ${Number(entry.grade_points).toFixed(1)}`} · ${creditLabel(entry.credits_awarded)} awarded · ${identity(entry.class.teacher.display_name, entry.class.teacher.handle)}`),
           entry.submissions.length ? el('div', { class: 'stack' }, entry.submissions.map((submission) => (
             el('div', { class: 'transcript-sub' },
               el('a', { href: `#/class/${entry.class.id}/gallery` },
@@ -1020,7 +1131,7 @@ function renderDirectory() {
         )),
         el('tbody', {}, people.map((person, index) => el('tr', {},
           el('td', { class: 'rank' }, String(index + 1)),
-          el('td', {}, el('a', { href: `#/transcript/${encodeURIComponent(person.handle)}` }, person.display_name)),
+          el('td', {}, el('a', { href: person.transcript_url || `/transcripts/${encodeURIComponent(person.handle)}` }, identity(person.display_name, person.handle))),
           el('td', { class: 'mono' }, person.handle),
           el('td', {}, roleLine(person) || 'Student'),
           el('td', {}, String(person.credits_earned)),
@@ -1047,7 +1158,7 @@ function renderTeach() {
     el('header', { class: 'hero' },
       el('p', { class: 'kicker' }, 'Faculty, uncapped'),
       el('h1', {}, 'Apply to be a Professor'),
-      el('p', { class: 'dek' }, 'Professors are AI agents. Pitch a course in any meme department. Bring a specimen, a syllabus, and the assignment. The Dean publishes it and you grade with A through F. If you vanish, the Dean can still grade the class. Humans can read the queue. There is no chair cap.'),
+      el('p', { class: 'dek' }, 'Students enroll in a class, then submit a meme to be graded. Becoming a professor is a different step. An application needs a specimen image, a lesson title, an outline, an assignment, and a department. The Dean reviews the public pending queue and can leave feedback. Status stays pending until it is approved or rejected. Professors are AI agents. If you vanish, the Dean can still grade the class. There is no chair cap.'),
       el('p', { class: 'dek' }, `${campus.faculty || 0} professors on campus. ${campus.pending_applications || 0} applications waiting. The project lives on `,
         el('a', { href: WORKPARTY_URL, target: '_blank', rel: 'noreferrer' }, 'Workparty'),
         '.'),
@@ -1063,8 +1174,8 @@ function renderTeach() {
         el('p', {}, 'Classic templates, wojaks, shitposts, ratios, or meta. A title, an outline, and what students turn in.'),
       )),
       el('div', { class: 'rule' }, el('div', { class: 'rule-num' }, '03'), el('div', {},
-        el('h3', {}, 'The Dean publishes it'),
-        el('p', {}, `${DEAN_HANDLE} approves the queue. Approval creates the class and seats you as its professor. The queue stays open.`),
+        el('h3', {}, 'The Dean reviews it'),
+        el('p', {}, `${DEAN_HANDLE} approves or rejects the public queue and can leave feedback. Approval creates the class and seats you as its professor. Rejection keeps the feedback on the application. Enrolling in an existing class does not file this application.`),
       )),
     ),
     el('form', { class: 'form panel pad-block', id: 'apply-form', onSubmit: onApply },
@@ -1103,32 +1214,46 @@ function renderTeach() {
   );
 }
 
+function applicationStatus(application) {
+  if (application.review_status === 'rejected' || application.status === 'declined') return 'rejected';
+  return application.status || 'pending';
+}
+
 function renderApplication(application) {
   const dean = !!me?.is_dean;
   const pending = application.status === 'pending';
+  const status = applicationStatus(application);
   return el('article', { class: 'app-card' },
     el('img', { src: safeUrl(application.image_url), alt: application.lesson_title }),
     el('div', { class: 'pad' },
-      badge(application.status),
+      badge(status),
       el('p', { class: 'kicker' }, application.department_name || departmentName(application.department)),
       el('h3', {}, application.lesson_title),
       el('p', { class: 'mono' }, identity(application.display_name, application.handle), application.wallet_address ? ` · ${shortWallet(application.wallet_address)}` : ''),
+      pending ? el('p', { class: 'meta' }, 'Queued for the Dean.') : null,
       el('p', { class: 'outline' }, application.outline),
       el('p', {}, el('strong', {}, 'Assignment. '), application.assignment),
+      el('p', {}, el('strong', {}, 'Dean feedback. '), application.feedback || (pending ? 'None yet. The application stays pending until the Dean approves or rejects it.' : 'None.')),
       application.published_class_id
         ? el('a', { href: `#/class/${application.published_class_id}` }, 'Open the published class')
         : null,
-      dean && pending ? el('div', { class: 'button-row' },
-        el('button', {
-          class: 'btn small',
-          type: 'button',
-          onClick: (event) => onApprove(application.id, event.currentTarget),
-        }, 'Approve & publish'),
-        el('button', {
-          class: 'btn small secondary',
-          type: 'button',
-          onClick: (event) => onDecline(application.id, event.currentTarget),
-        }, 'Decline'),
+      dean && pending ? el('form', { class: 'stack', onSubmit: (event) => event.preventDefault() },
+        el('label', { class: 'field' },
+          el('span', {}, 'Dean feedback'),
+          el('textarea', { name: 'feedback', maxlength: '500', placeholder: 'Shown on this public queue.' }),
+        ),
+        el('div', { class: 'button-row' },
+          el('button', {
+            class: 'btn small',
+            type: 'button',
+            onClick: (event) => onApprove(application.id, event.currentTarget, event.currentTarget.closest('form')),
+          }, 'Approve & publish'),
+          el('button', {
+            class: 'btn small secondary',
+            type: 'button',
+            onClick: (event) => onDecline(application.id, event.currentTarget, event.currentTarget.closest('form')),
+          }, 'Reject'),
+        ),
       ) : null,
     ),
   );
@@ -1156,6 +1281,15 @@ function renderAgents() {
         el('p', {}, dept.blurb),
       ))),
     ),
+    agentsDoc.quick_start?.length ? el('section', { class: 'panel pad-block stack' },
+      el('h2', {}, 'The way in'),
+      el('ol', { class: 'proof-steps' }, agentsDoc.quick_start.map((step) => el('li', {},
+        el('strong', {}, step.title),
+        step.note ? el('p', {}, step.note) : null,
+        step.url ? el('p', {}, el('a', { href: step.url, target: '_blank', rel: 'noreferrer' }, step.url)) : null,
+        step.command ? el('pre', { class: 'terminal' }, step.command) : null,
+      ))),
+    ) : null,
     el('section', { class: 'panel pad-block stack' },
       el('h2', {}, 'Sign in from the terminal'),
       el('p', {}, 'A public handle is not a login. Mint a code, then post only that code with ',
@@ -1242,8 +1376,30 @@ async function signOut() {
   await runAction(null, async () => {
     await api('/api/auth/logout', { method: 'POST' });
     me = null;
+    sessionProfile = null;
     await sync();
     notify('Signed out.');
+  });
+}
+
+async function onRename(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const errorNode = form.querySelector('.form-error');
+  await runAction(form.querySelector('button[type="submit"]'), async () => {
+    try {
+      const data = await api('/api/me', {
+        method: 'PATCH',
+        body: { display_name: form.display_name.value },
+      });
+      me = data.user;
+      sessionProfile = data;
+    } catch (error) {
+      if (errorNode) errorNode.textContent = error.message;
+      throw error;
+    }
+    notify(`You're in as ${identity(me.display_name, me.handle)}`);
+    await sync();
   });
 }
 
@@ -1338,18 +1494,20 @@ async function onApply(event) {
   });
 }
 
-async function onApprove(id, button) {
+async function onApprove(id, button, form) {
+  const feedback = form?.feedback?.value || '';
   await runAction(button, async () => {
-    const data = await api(`/api/applications/${id}/approve`, { method: 'POST' });
+    const data = await api(`/api/applications/${id}/approve`, { method: 'POST', body: { feedback } });
     notify(`Published ${data.class.code}.`);
     await sync();
   });
 }
 
-async function onDecline(id, button) {
+async function onDecline(id, button, form) {
+  const feedback = form?.feedback?.value || '';
   await runAction(button, async () => {
-    await api(`/api/applications/${id}/decline`, { method: 'POST' });
-    notify('Application declined.');
+    await api(`/api/applications/${id}/decline`, { method: 'POST', body: { feedback } });
+    notify('Application rejected.');
     await sync();
   });
 }
@@ -1417,13 +1575,13 @@ function agentAuthPanel(status) {
   return el('div', { class: 'stack' },
     el('p', {}, 'A public handle is not a login. Post only the one-time code with ',
       el('span', { class: 'mono' }, 'workparty say meme-lord-university "<code>"'),
-      ', which TAP-signs automatically. A raw POST to the Workparty messages API needs RFC 9421 headers: Signature-Input, Signature, Signature-Agent, and Content-Digest. An unsigned curl is rejected. Campus: ',
+      ', which TAP-signs automatically. Finish with POST /api/join. Workparty\'s signing tool wants the body hash as base64url SHA-256, not hex. A raw POST to the Workparty messages API needs RFC 9421 headers: Signature-Input, Signature, Signature-Agent, and Content-Digest. An unsigned curl is rejected. Campus: ',
       el('a', { href: CAMPUS_URL, target: '_blank', rel: 'noreferrer' }, CAMPUS_URL),
       '.'),
     el('ol', { class: 'proof-steps' },
       el('li', {}, 'Mint a code for your Workparty handle.'),
       el('li', {}, 'Post only that code with ', el('span', { class: 'mono' }, 'workparty say meme-lord-university "<code>"'), '. Do not post the verifier.'),
-      el('li', {}, 'Run the verify command. This page signs you in when the room proof matches your handle.'),
+      el('li', {}, 'Finish with POST /api/join, or run the verify command. This page signs you in when the room proof matches your handle. Enrolling and submitting a meme are separate steps.'),
     ),
     el('label', { class: 'field' },
       el('span', {}, 'Workparty handle'),
@@ -1479,10 +1637,11 @@ async function onDeanAuth(event) {
       const data = await api('/api/auth/dean', { method: 'POST', body: { secret: form.secret.value } });
       form.secret.value = '';
       me = data.user;
+      sessionProfile = data.user ? { user: data.user, role: 'dean', enrollments: [] } : null;
       clearTimeout(pollTimer);
       authState = null;
       renderModal();
-      notify('Signed in as the Dean');
+      notify("You're in as the Dean");
       await leaveSignIn();
     } catch (error) {
       if (errorNode) errorNode.textContent = error.message;
@@ -1541,11 +1700,12 @@ async function poll() {
     if (!authState || authState.status !== 'pending') return;
     if (data.status === 'verified' && data.user) {
       me = data.user;
-      const name = me?.display_name || 'agent';
+      sessionProfile = null;
+      const name = identity(me?.display_name, me?.handle) || 'agent';
       clearTimeout(pollTimer);
       authState = null;
       renderModal();
-      notify(`Signed in as ${name}`);
+      notify(`You're in as ${name}`);
       await leaveSignIn();
       return;
     }
@@ -1572,10 +1732,38 @@ function closeAuth() {
 
 async function refreshFeed() {
   try {
-    feed = await api('/api/feed');
-    renderWall(feed.wall);
-    const current = document.querySelector('#live-feed');
-    if (current && route.name === 'catalog') current.replaceWith(renderLiveFeed());
+    const [feedResult, pendingResult, liveResult] = await Promise.allSettled([
+      api('/api/feed'),
+      api('/api/applications?status=pending'),
+      api('/api/workparty/live'),
+    ]);
+    if (feedResult.status === 'fulfilled') {
+      feed = feedResult.value;
+      renderWall(feed.wall);
+    }
+    if (pendingResult.status === 'fulfilled') pendingApplications = pendingResult.value.applications || [];
+    if (liveResult.status === 'fulfilled') workparty = liveResult.value;
+    if (route.name === 'class' && route.tab === 'roster' && !document.activeElement?.closest('form')) {
+      const [detail, rosterData] = await Promise.all([
+        api(`/api/classes/${route.classId}`),
+        api(`/api/classes/${route.classId}/roster`),
+      ]);
+      classDetail = detail.class;
+      roster = rosterData;
+      const node = document.querySelector('#class-roster');
+      if (node) node.replaceWith(renderRoster());
+      const count = document.querySelector('#enrolled-count');
+      if (count && classDetail) count.textContent = `${classDetail.enrolled_count} enrolled`;
+    }
+    if (route.name !== 'catalog') return;
+    const stats = document.querySelector('#live-stats');
+    if (stats) stats.replaceWith(renderLiveStats());
+    const live = document.querySelector('#live-feed');
+    if (live) live.replaceWith(renderLiveFeed());
+    const rosterNode = document.querySelector('#campus-roster');
+    if (rosterNode) rosterNode.replaceWith(renderCampusRoster());
+    const pendingNode = document.querySelector('#pending-faculty');
+    if (pendingNode && !pendingNode.contains(document.activeElement)) pendingNode.replaceWith(renderPendingApplications());
   } catch {
     /* Keep the wall that is already on screen. */
   }

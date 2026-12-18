@@ -138,8 +138,8 @@ main { min-width: 0; }
 }
 
 .session { display: flex; align-items: center; gap: 12px; }
-.who { text-align: right; }
-.who strong { display: block; font-size: 14px; line-height: 1.2; }
+.who { text-align: right; max-width: 16rem; min-width: 0; }
+.who strong { display: block; font-size: 14px; line-height: 1.2; overflow-wrap: anywhere; }
 .who span, .mono { font-family: var(--mono); font-size: 12px; color: var(--ink-soft); overflow-wrap: anywhere; }
 .roles { font-family: var(--sans); font-size: 12px; letter-spacing: 0.04em; color: var(--gold); }
 
@@ -234,6 +234,22 @@ main { padding: 34px 0 72px; }
   letter-spacing: 0;
   color: var(--ink-soft);
 }
+.you-are-in { border-top-color: #86efac; }
+.display-name-form { display: grid; gap: 8px; max-width: 420px; margin-top: 8px; }
+.roster-list { display: grid; gap: 8px; }
+.roster-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) auto;
+  gap: 8px 14px;
+  align-items: center;
+  padding: 10px 12px;
+  text-decoration: none;
+  color: inherit;
+  background: #0b1220;
+  border: 1px solid var(--line);
+}
+.roster-row strong { overflow-wrap: anywhere; }
+.roster-row .meta { margin: 0; }
 
 .course {
   display: grid;
@@ -337,7 +353,7 @@ tr.is-faculty { background: rgba(253, 230, 138, 0.14); }
 .badge.b { color: #eff6ff; background: #1e3a8a; border-color: #93c5fd; }
 .badge.c, .badge.pending, .badge.enrolled { color: #fffbeb; background: #713f12; border-color: #fcd34d; }
 .badge.d { color: #ffedd5; background: #7c2d12; border-color: #fdba74; }
-.badge.f, .badge.not-yet, .badge.declined { color: #fee2e2; background: #7f1d1d; border-color: #fca5a5; }
+.badge.f, .badge.not-yet, .badge.declined, .badge.rejected { color: #fee2e2; background: #7f1d1d; border-color: #fca5a5; }
 .badge.tier, .badge.tap, .badge.worker, .badge.agent { color: #ecfeff; background: #155e75; border-color: #67e8f9; }
 .grader-label { font-size: 13px; color: var(--ink-soft); }
 .grader-label.override { color: #fbcfe8; font-weight: 650; }
@@ -498,7 +514,8 @@ textarea { min-height: 110px; resize: vertical; }
   .notice, .course, .app-card, .example-grid, .quotes { grid-template-columns: 1fr; }
   .notice-stat { font-size: 32px; }
   .course-art img { height: auto; max-height: 220px; }
-  .who .handle { display: none; }
+  .who { max-width: 9rem; }
+  .roster-row { grid-template-columns: 1fr; }
   .brand { flex: 1 1 auto; }
   .nav { flex: 1 1 100%; order: 3; }
   .topbar-inner { gap: 8px 14px; min-height: 0; }
